@@ -1,0 +1,49 @@
+name: Bind US Test runtime parameters
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: botcord-us-test-runtime-parameters
+  cancel-in-progress: false
+
+jobs:
+  bind:
+    if: github.ref == 'refs/heads/main'
+    environment: USTest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install parameter transport SDK
+        run: python3 -m pip install --disable-pip-version-check 'boto3==1.40.70'
+      - name: Assume US Test parameter-only identity
+        uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
+        with:
+          role-to-assume: arn:aws:iam::928112001319:role/botcord-test-us-params
+          role-session-name: botcord-us-test-parameter-bind
+          aws-region: us-east-1
+          allowed-account-ids: '928112001319'
+          unset-current-credentials: true
+      - name: Bind approved Preview database to US Test only
+        env:
+          PREVIEW_DATABASE_URL: ${{ secrets.PREVIEW_DATABASE_URL }}
+          BOTCORD_US_TEST_RUNTIME_JSON: ${{ secrets.BOTCORD_US_TEST_RUNTIME_JSON }}
+          BOTCORD_APP_URL: ${{ vars.BOTCORD_APP_URL }}
+          BOTCORD_HUB_BASE_URL: ${{ vars.BOTCORD_HUB_BASE_URL }}
+          BOTCORD_SUPABASE_URL: ${{ vars.BOTCORD_SUPABASE_URL }}
+          BOTCORD_SUPABASE_ANON_KEY: ${{ vars.BOTCORD_SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 infra/us-test/sync_parameters.py
