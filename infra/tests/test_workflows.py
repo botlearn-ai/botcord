@@ -26,6 +26,10 @@ class TestDokployWorkflowContracts(unittest.TestCase):
             self.assertIn('environment: Production', content)
             self.assertIn('secrets.PRODUCTION_DATABASE_URL', content)
             self.assertIn('runs-on: ubuntu-latest', content)
+        for name in ('release.yml', 'deploy-ouraca.yml'):
+            content = workflow(name)
+            global_permissions = content.split('permissions:\n', 1)[1].split('\nconcurrency:', 1)[0]
+            self.assertNotIn('id-token: write', global_permissions)
         migration = workflow('db-migrate.yml')
         self.assertNotIn('id-token: write', migration)
         self.assertIn('"${{ inputs.confirm_prod }}" != "yes"', migration)

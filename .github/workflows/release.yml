@@ -37,7 +37,6 @@ on:
         type: string
 
 permissions:
-  id-token: write
   contents: write
   deployments: write
   actions: read
@@ -150,6 +149,10 @@ jobs:
       needs.release-preflight.result == 'success' &&
       (needs.migrate-prod.result == 'success' || needs.migrate-prod.result == 'skipped') &&
       (inputs.targets == 'both' || inputs.targets == 'all' || inputs.targets == 'backend')
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     uses: ./.github/workflows/deploy-backend.yml
     with:
       env_name: prod
@@ -167,6 +170,10 @@ jobs:
       needs.release-preflight.result == 'success' &&
       (needs.migrate-prod.result == 'success' || needs.migrate-prod.result == 'skipped') &&
       (inputs.targets == 'both' || inputs.targets == 'all' || inputs.targets == 'frontend')
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     uses: ./.github/workflows/deploy-frontend.yml
     with:
       env_name: prod
@@ -185,6 +192,10 @@ jobs:
       needs.release-preflight.result == 'success' &&
       (needs.migrate-prod.result == 'success' || needs.migrate-prod.result == 'skipped') &&
       (inputs.targets == 'both' || inputs.targets == 'all' || inputs.targets == 'gateway-ingress')
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     uses: ./.github/workflows/deploy-gateway-ingress.yml
     with:
       env_name: prod

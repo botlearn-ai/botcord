@@ -23,7 +23,6 @@ on:
 permissions:
   contents: read
   actions: read
-  id-token: write
 
 concurrency:
   group: botcord-backend-${{ inputs.env_name }}
@@ -49,6 +48,10 @@ jobs:
 
   ouraca:
     needs: validate-production
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     uses: ./.github/workflows/deploy-ouraca.yml
     with:
       component: backend
