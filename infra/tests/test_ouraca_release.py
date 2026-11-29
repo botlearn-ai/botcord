@@ -2,6 +2,9 @@ import argparse
 import copy
 import os
 import tempfile
+import shutil
+import subprocess
+import textwrap
 import importlib.util
 import json
 from pathlib import Path
@@ -116,12 +119,43 @@ class WorkflowTests(unittest.TestCase):
 
     def test_migrations_precede_candidate_and_trusted_control_is_separate(self):
         content = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
-        self.assertLess(content.index('uv run python scripts/run_sql_migrations.py'), content.index('ouraca_release.py candidate'))
+        self.assertLess(content.index('uv run python scripts/run_sql_migrations.py'), content.index('ouraca_release.py" candidate'))
         self.assertIn('ref: ${{ github.workflow_sha }}', content)
-        self.assertIn('python3 ../.deployment-control/infra/eks/ouraca_release.py candidate', content)
+        self.assertIn('python3 "$BOTCORD_RELEASE_CONTROL_ROOT/infra/eks/ouraca_release.py" candidate', content)
         self.assertNotIn('kubectl apply', content)
         self.assertNotIn('/www/devops', content)
         self.assertNotIn('DEVOPS_READ_TOKEN', content)
+
+    def test_control_survives_source_checkout_workspace_cleanup(self):
+        workflow = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
+        for job in ('backend-readonly-preflight', 'release'):
+            section = workflow.split('  ' + job + ':\n', 1)[1]
+            step = section.split('      - name: Freeze reviewed release control outside the mutable workspace', 1)[1]
+            script = textwrap.dedent(step.split('        run: |\n', 1)[1].split('      - uses:', 1)[0])
+            with self.subTest(job=job), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                workspace, runner_temp = root / 'workspace', root / 'runner-temp'
+                control = workspace / '.deployment-control'
+                control.mkdir(parents=True)
+                runner_temp.mkdir()
+                for file in ('infra/eks/ouraca_release.py', 'backend/scripts/conversation_release_gate.py'):
+                    path = control / file
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('print("reviewed control")\n')
+                def git(*args):
+                    return subprocess.check_output(['git', '-C', str(control), *args], text=True).strip()
+                git('init', '-q')
+                git('add', '.')
+                git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'reviewed')
+                env_file = root / 'environment'
+                env = dict(os.environ, GITHUB_WORKSPACE=str(workspace), RUNNER_TEMP=str(runner_temp),
+                           CONTROL_SHA=git('rev-parse', 'HEAD'), GITHUB_ENV=str(env_file))
+                subprocess.run(['bash', '-c', script], env=env, check=True, capture_output=True)
+                frozen = Path(env_file.read_text().strip().split('=', 1)[1])
+                self.assertEqual(frozen.parent, runner_temp)
+                shutil.rmtree(workspace)
+                result = subprocess.check_output(['python3', str(frozen / 'infra/eks/ouraca_release.py')], text=True)
+                self.assertEqual(result.strip(), 'reviewed control')
 
     def test_backend_schema_capture_gate_cannot_be_skipped_with_optional_migrations(self):
         content = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()

@@ -131,11 +131,30 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: .deployment-control
           persist-credentials: false
+      - name: Freeze reviewed release control outside the mutable workspace
+        env:
+          CONTROL_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C "$GITHUB_WORKSPACE/.deployment-control" rev-parse HEAD)" = "$CONTROL_SHA"
+          control_root="$(mktemp -d "$RUNNER_TEMP/botcord-ouraca-control.XXXXXX")"
+          git -C "$GITHUB_WORKSPACE/.deployment-control" archive "$CONTROL_SHA" | tar -x -C "$control_root"
+          test -s "$control_root/infra/eks/ouraca_release.py"
+          test -s "$control_root/backend/scripts/conversation_release_gate.py"
+          echo "BOTCORD_RELEASE_CONTROL_ROOT=$control_root" >> "$GITHUB_ENV"
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref }}
           path: source
           persist-credentials: false
+      - name: Verify frozen source and isolated control
+        env:
+          SOURCE_SHA: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          test "$(git -C "$GITHUB_WORKSPACE/source" rev-parse HEAD)" = "$SOURCE_SHA"
+          test -s "$BOTCORD_RELEASE_CONTROL_ROOT/infra/eks/ouraca_release.py"
+          test -s "$BOTCORD_RELEASE_CONTROL_ROOT/backend/scripts/conversation_release_gate.py"
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: '3.12'
@@ -151,13 +170,17 @@ jobs:
           DATABASE_SCHEMA: ${{ vars.BOTCORD_DATABASE_SCHEMA || 'public' }}
         run: |
           set -euo pipefail
-          python3 - <<'PYTHON' | uv run python "$GITHUB_WORKSPACE/.deployment-control/backend/scripts/conversation_release_gate.py" readonly-preflight --source-root "$GITHUB_WORKSPACE/source/backend"
+          python3 - <<'PYTHON' | uv run python "$BOTCORD_RELEASE_CONTROL_ROOT/backend/scripts/conversation_release_gate.py" readonly-preflight --source-root "$GITHUB_WORKSPACE/source/backend"
           import json, os
           key = "BACKEND_PROD_DATABASE_URL" if os.environ["RELEASE_ENVIRONMENT"] == "prod" else "BACKEND_TEST_DATABASE_URL"
           if not os.environ.get(key):
               raise SystemExit("Missing database configuration for the selected backend environment")
           print(json.dumps(dict(DATABASE_URL=os.environ[key], DATABASE_SCHEMA=os.environ["DATABASE_SCHEMA"])))
           PYTHON
+      - name: Remove isolated reviewed control
+        if: always()
+        run: |
+          if [[ "${BOTCORD_RELEASE_CONTROL_ROOT:-}" == "$RUNNER_TEMP"/botcord-ouraca-control.* ]]; then rm -rf -- "$BOTCORD_RELEASE_CONTROL_ROOT"; fi
 
   release:
     runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
@@ -200,11 +223,30 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: .deployment-control
           persist-credentials: false
+      - name: Freeze reviewed release control outside the mutable workspace
+        env:
+          CONTROL_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C "$GITHUB_WORKSPACE/.deployment-control" rev-parse HEAD)" = "$CONTROL_SHA"
+          control_root="$(mktemp -d "$RUNNER_TEMP/botcord-ouraca-control.XXXXXX")"
+          git -C "$GITHUB_WORKSPACE/.deployment-control" archive "$CONTROL_SHA" | tar -x -C "$control_root"
+          test -s "$control_root/infra/eks/ouraca_release.py"
+          test -s "$control_root/backend/scripts/conversation_release_gate.py"
+          echo "BOTCORD_RELEASE_CONTROL_ROOT=$control_root" >> "$GITHUB_ENV"
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref }}
           path: source
           persist-credentials: false
+      - name: Verify frozen source and isolated control
+        env:
+          SOURCE_SHA: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          test "$(git -C "$GITHUB_WORKSPACE/source" rev-parse HEAD)" = "$SOURCE_SHA"
+          test -s "$BOTCORD_RELEASE_CONTROL_ROOT/infra/eks/ouraca_release.py"
+          test -s "$BOTCORD_RELEASE_CONTROL_ROOT/backend/scripts/conversation_release_gate.py"
       - uses: docker/setup-qemu-action@v3
         with:
           platforms: arm64
@@ -237,7 +279,7 @@ jobs:
           NEXT_PUBLIC_BETA_GATE_ENABLED: ${{ vars.BOTCORD_BETA_GATE_ENABLED || (inputs.environment == 'prod' && vars.BOTCORD_PROD_BETA_GATE_ENABLED || '') }}
           NEXT_PUBLIC_GA_ID: ${{ vars.BOTCORD_GA_ID || (inputs.environment == 'prod' && vars.BOTCORD_PROD_GA_ID || '') }}
           SHOW_MESSAGE_STATUS: ${{ vars.BOTCORD_SHOW_MESSAGE_STATUS || (inputs.environment == 'prod' && vars.BOTCORD_PROD_SHOW_MESSAGE_STATUS || '') }}
-        run: python3 ../.deployment-control/infra/eks/ouraca_release.py candidate --component "$RELEASE_COMPONENT" --environment "$RELEASE_ENVIRONMENT" --mode "$RELEASE_MODE" --image "$HISTORICAL_IMAGE" --record "$RUNNER_TEMP/ouraca-$GITHUB_RUN_ID-$RELEASE_ENVIRONMENT-$RELEASE_COMPONENT-candidate/record.json"
+        run: python3 "$BOTCORD_RELEASE_CONTROL_ROOT/infra/eks/ouraca_release.py" candidate --component "$RELEASE_COMPONENT" --environment "$RELEASE_ENVIRONMENT" --mode "$RELEASE_MODE" --image "$HISTORICAL_IMAGE" --record "$RUNNER_TEMP/ouraca-$GITHUB_RUN_ID-$RELEASE_ENVIRONMENT-$RELEASE_COMPONENT-candidate/record.json"
       - name: Preserve immutable candidate identity
         uses: actions/upload-artifact@v4
         if: github.run_attempt == 1
@@ -249,9 +291,10 @@ jobs:
       - name: Await reviewed signed Flux artifact and verify actual us-ouraca imageIDs
         env:
           EXPECTED_IMAGE: ${{ steps.candidate.outputs.image }}
-        run: python3 .deployment-control/infra/eks/ouraca_release.py wait --component "$RELEASE_COMPONENT" --environment "$RELEASE_ENVIRONMENT" --image "$EXPECTED_IMAGE"
+        run: python3 "$BOTCORD_RELEASE_CONTROL_ROOT/infra/eks/ouraca_release.py" wait --component "$RELEASE_COMPONENT" --environment "$RELEASE_ENVIRONMENT" --image "$EXPECTED_IMAGE"
       - name: Remove isolated credentials
         if: always()
         run: |
+          if [[ "${BOTCORD_RELEASE_CONTROL_ROOT:-}" == "$RUNNER_TEMP"/botcord-ouraca-control.* ]]; then rm -rf -- "$BOTCORD_RELEASE_CONTROL_ROOT"; fi
           if [[ "${DOCKER_CONFIG:-}" == "$RUNNER_TEMP"/botcord-ouraca-docker.* ]]; then rm -rf -- "$DOCKER_CONFIG"; fi
           if [[ "${KUBECONFIG:-}" == "$RUNNER_TEMP"/botcord-ouraca-kube.* ]]; then rm -f -- "$KUBECONFIG"; fi
