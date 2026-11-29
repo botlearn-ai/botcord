@@ -8,7 +8,7 @@ import base64
 import json
 import os
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 ACCOUNT = '928112001319'
 REGION = 'us-east-1'
@@ -60,6 +60,9 @@ def prepare(environment):
         url = urlsplit(public[key])
         if url.scheme != 'https' or not url.hostname or not url.hostname.endswith('.cloudfront.net') or url.path not in ('', '/') or url.query or url.fragment:
             raise ValueError('US Test public entry must be a dedicated CloudFront HTTPS origin')
+    parsed_database = urlsplit(database)
+    backend_query = [('ssl' if name == 'sslmode' else name, value) for name, value in parse_qsl(parsed_database.query)]
+    backend_database = urlunsplit(parsed_database._replace(scheme='postgresql+asyncpg', query=urlencode(backend_query)))
     common = {'ENVIRONMENT_TAG': 'test'}
     values = {
         'botcord-frontend': {
@@ -74,8 +77,10 @@ def prepare(environment):
             'SUPABASE_DB_URL': database.replace('postgresql+asyncpg:', 'postgresql:').replace('postgresql+psycopg:', 'postgresql:'), 'SUPABASE_DB_POOL_MAX': '5', 'SUPABASE_DB_PREPARE': 'false',
         },
         'botcord-backend': {
-            **common, **runtime, 'DATABASE_URL': database, 'DATABASE_SCHEMA': 'public',
-            'SUPABASE_URL': public['BOTCORD_SUPABASE_URL'], 'FILE_STORAGE_BACKEND': 'supabase',
+            **common, **runtime, 'DATABASE_URL': backend_database, 'DATABASE_SCHEMA': 'public',
+            'SUPABASE_URL': public['BOTCORD_SUPABASE_URL'],
+            'SUPABASE_JWT_JWKS_URL': public['BOTCORD_SUPABASE_URL'] + '/auth/v1/.well-known/jwks.json',
+            'FILE_STORAGE_BACKEND': 'supabase',
             'SUPABASE_STORAGE_BUCKET': 'botcord_upload', 'BETA_GATE_ENABLED': 'false',
             'FRONTEND_BASE_URL': public['BOTCORD_APP_URL'], 'HUB_PUBLIC_BASE_URL': public['BOTCORD_HUB_BASE_URL'],
             'BOTCORD_REDIS_URL': 'redis://botcord-redis:6379/0',

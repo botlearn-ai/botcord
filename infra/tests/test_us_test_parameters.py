@@ -29,6 +29,8 @@ class TestUSParameters(unittest.TestCase):
     def test_only_approved_project_and_private_db_are_accepted(self):
         values = MODULE.prepare(environment())
         self.assertEqual(len(values), 6)
+        self.assertTrue(values['/botcord/test/botcord-backend/secrets']['DATABASE_URL'].startswith('postgresql+asyncpg://'))
+        self.assertTrue(values['/botcord/test/botcord-backend/configs']['SUPABASE_JWT_JWKS_URL'].endswith('/auth/v1/.well-known/jwks.json'))
         self.assertTrue(all(name.startswith('/botcord/test/') for name in values))
         self.assertNotIn('DATABASE_URL', values['/botcord/test/botcord-backend/configs'])
         self.assertEqual(values['/botcord/test/botcord-backend/configs']['BOTCORD_BACKGROUND_TASKS_ENABLED'], 'false')
