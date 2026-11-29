@@ -150,12 +150,11 @@ class TestDokployWorkflowContracts(unittest.TestCase):
         ):
             content = workflow(name)
             self.assertIn("only prod is supported", content)
-            self.assertIn("if: inputs.env_name != 'prod'", content)
-            self.assertIn("production-only", content)
-            self.assertLess(
-                content.index("Reject legacy non-production deployment"),
-                content.index("uses: actions/checkout@v6"),
-            )
+            self.assertIn('test "$TARGET_ENV" = prod', content)
+            self.assertIn('test "$PRODUCTION_CLUSTER" = us-ouraca', content)
+            self.assertIn('needs: validate-production', content)
+            self.assertNotIn('self-hosted', content)
+            self.assertNotIn('kubectl ', content)
 
         self.assertNotIn("restart-preview:", workflow("deploy-gateway-ingress.yml"))
         frontend = workflow("deploy-frontend.yml")

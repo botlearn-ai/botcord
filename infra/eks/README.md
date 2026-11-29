@@ -1,20 +1,19 @@
 # BotCord EKS delivery
 
-BotCord migration is explicitly staged by repository variables. Set
-`BOTCORD_PRODUCTION_CLUSTER=us-ouraca` only after the reviewed DevOps overlays,
-Flux declarations, secrets, storage and production cutover are ready. Set
-`BOTCORD_TEST_CLUSTER=us-ouraca` independently after the isolated US Test
-resources and `USTest` environment are ready. Until enabled, existing legacy
-entry points retain their current behavior, including the frontend entry
-explicitly retired by #1142. This change does not restore the retired DevOps
-host sync workflow or frontend host deployment. Never enable production midway through an
-active Release. Freeze releases during the cutover.
+Production uses only the reviewed us-ouraca delivery path.
+`BOTCORD_PRODUCTION_CLUSTER` must equal `us-ouraca`; a missing or different
+value fails before Release migrations or candidate publication. The backend
+and gateway reusable workflows permanently remove old host builds and direct
+rollouts, including the old us-aibrary apply/restart path. Their callable
+inputs remain available to Release and delegate only to `deploy-ouraca.yml`.
+`BOTCORD_TEST_CLUSTER=us-ouraca` remains independent; manual Hong Kong Dokploy
+development is unchanged. Never change production phase during an active Release.
 
 ## Production Release
 
 Run **Release** from `main`, selecting the existing source and `targets`.
 Preparation freezes the exact source/version and requires successful source CI.
-On us-ouraca, the common preflight skips the legacy frontend review/sync gate;
+The common preflight requires the production phase;
 optional SQL migrations run in `Production` before any component candidate is
 published. Backend additionally requires the independent
 `backend-readonly-preflight` job even when `run_migrations=false`: the trusted

@@ -218,14 +218,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
             section = text.split(f"  {name}:\n", 1)[1].split("\n  #", 1)[0]
             self.assertIn("release-preflight", section.split("    steps:", 1)[0])
         self.assertIn("group: botcord-production-release", text)
-        prepare_job = text.split("  prepare:\n", 1)[1].split("  frontend-candidate:", 1)[0]
+        prepare_job = text.split("  prepare:\n", 1)[1].split("  release-preflight:", 1)[0]
         self.assertIn("runs-on: ubuntu-latest", prepare_job)
         self.assertNotIn("runs-on: self-hosted", prepare_job)
-        self.assertIn("request_review: true", text)
-        self.assertNotIn("needs.frontend-candidate.outputs.image", text)
-        self.assertIn("preflight_only: true", text)
-        self.assertEqual(text.count("needs.frontend-candidate.outputs.digest) }}"), 1)
-        self.assertIn("needs.frontend-candidate.outputs.digest) || inputs.frontend_image }}", text)
+        self.assertNotIn("frontend-candidate", text)
+        self.assertNotIn("frontend-ready", text)
+        self.assertIn("expected_image: ${{ inputs.frontend_image }}", text)
+        self.assertIn('test "$PRODUCTION_CLUSTER" = us-ouraca', text)
         self.assertIn("actions/download-artifact@v4", text)
         self.assertIn("actions/upload-artifact@v4", text)
         self.assertIn("release_candidate.py ci", text)

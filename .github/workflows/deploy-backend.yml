@@ -18,74 +18,32 @@ on:
     outputs:
       image_tag:
         description: 'Immutable ECR candidate tag'
-        value: ${{ jobs.deploy.outputs.image_tag }}
+        value: ${{ jobs.validate-production.outputs.image_tag }}
 
 concurrency:
   group: botcord-backend-${{ inputs.env_name }}
   cancel-in-progress: false
 
-env:
-  ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }}
-  PROJECT: botcord-backend
-
+# The old US direct deployment is permanently retired. Keep this callable
+# contract for Release; missing phase configuration must fail before publishing.
 jobs:
-  deploy:
-    if: vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca'
-    name: Build & Push Candidate
-    runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
-    timeout-minutes: 20
+  validate-production:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
     outputs:
-      image_tag: ${{ steps.build.outputs.image_tag }}
-      image_digest: ${{ steps.build.outputs.image_digest }}
-      source_sha: ${{ steps.build.outputs.source_sha }}
+      image_tag: ''
+    env:
+      TARGET_ENV: ${{ inputs.env_name }}
+      PRODUCTION_CLUSTER: ${{ vars.BOTCORD_PRODUCTION_CLUSTER }}
     steps:
-      - name: Reject legacy non-production deployment
-        if: inputs.env_name != 'prod'
-        run: |
-          echo "deploy-backend.yml is production-only; test deploys use deploy-dokploy-test.yml" >&2
-          exit 1
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-      - name: Build immutable candidate without promoting runtime tag
-        id: build
-        env:
-          TARGET_ENV: ${{ inputs.env_name }}
+      - name: Require the active production delivery path
         run: |
           set -euo pipefail
-          test "$TARGET_ENV" = "prod"
-          SOURCE_SHA=$(git rev-parse HEAD)
-          IMAGE="$ECR_REGISTRY/botlearn-ai/$PROJECT:sha-$SOURCE_SHA"
-          aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin "$ECR_REGISTRY"
-          docker build --provenance=false --label "org.opencontainers.image.revision=$SOURCE_SHA" -f backend/Dockerfile -t "$IMAGE" backend/
-          docker push "$IMAGE"
-          DIGEST=$(aws ecr describe-images --region us-east-1 --repository-name "botlearn-ai/$PROJECT" --image-ids "imageTag=sha-$SOURCE_SHA" --query 'imageDetails[0].imageDigest' --output text)
-          echo "image_tag=sha-$SOURCE_SHA" >> "$GITHUB_OUTPUT"
-          echo "image_digest=$DIGEST" >> "$GITHUB_OUTPUT"
-          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
-
-  rollout:
-    if: vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca'
-    name: Verify, Migrate and Rollout
-    needs: [deploy]
-    runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
-    environment: Production
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.deploy.outputs.source_sha }}
-      - name: Login to the fixed US registry
-        run: aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin "$ECR_REGISTRY"
-      - name: Deploy with conversation migration gate and recovery
-        env:
-          DEPLOY_ROOT: ${{ secrets.DEPLOY_ROOT }}
-          TARGET_ENV: ${{ inputs.env_name }}
-          CANDIDATE_DIGEST: ${{ needs.deploy.outputs.image_digest }}
-        run: python3 backend/scripts/deploy_backend.py --environment "$TARGET_ENV" --image "$ECR_REGISTRY/botlearn-ai/$PROJECT@$CANDIDATE_DIGEST"
+          test "$TARGET_ENV" = prod
+          test "$PRODUCTION_CLUSTER" = us-ouraca
 
   ouraca:
-    if: vars.BOTCORD_PRODUCTION_CLUSTER == 'us-ouraca'
+    needs: validate-production
     uses: ./.github/workflows/deploy-ouraca.yml
     with:
       component: backend
