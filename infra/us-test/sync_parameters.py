@@ -3,6 +3,7 @@
 
 This imports credentials, never runs SQL/migrations or changes Supabase settings.
 All six US-only parameters are create-only or equal-content idempotent.
+Explicit repairs can add the control key or migrate registered preview URLs.
 """
 import base64
 import json
@@ -15,6 +16,12 @@ REGION = 'us-east-1'
 TEST_REF = 'fzchrymqyrzolvkfwgds'
 CONTROL_KEY = 'BOTCORD_HUB_CONTROL_PRIVATE_KEY'
 SERVICES = ('botcord-frontend', 'botcord-backend', 'botcord-gateway-ingress')
+LEGACY_ENDPOINTS = ('https://d10dq5ql2cnile.cloudfront.net', 'https://dyj0lk6smgyt2.cloudfront.net')
+SHARED_ENDPOINTS = ('https://web-test.botcord.chat', 'https://api-test.botcord.chat')
+ENDPOINT_FIELDS = {
+    '/botcord/test/botcord-frontend/configs': ('NEXT_PUBLIC_APP_URL', 'NEXT_PUBLIC_HUB_BASE_URL'),
+    '/botcord/test/botcord-backend/configs': ('FRONTEND_BASE_URL', 'HUB_PUBLIC_BASE_URL'),
+}
 SENSITIVE = ('SECRET', 'PASSWORD', 'PRIVATE_KEY', 'DATABASE_URL', 'SUPABASE_DB_URL', 'SERVICE_ROLE', 'API_KEY', 'REDIS_URL', 'TOKEN')
 
 
@@ -59,10 +66,9 @@ def prepare(environment):
     validate_supabase_key(public['BOTCORD_SUPABASE_ANON_KEY'], 'anon')
     if public['BOTCORD_SUPABASE_URL'] != f'https://{TEST_REF}.supabase.co':
         raise ValueError('US Test public Supabase URL differs from approved Test project')
-    for key in ('BOTCORD_APP_URL', 'BOTCORD_HUB_BASE_URL'):
-        url = urlsplit(public[key])
-        if url.scheme != 'https' or not url.hostname or not url.hostname.endswith('.cloudfront.net') or url.path not in ('', '/') or url.query or url.fragment:
-            raise ValueError('US Test public entry must be a dedicated CloudFront HTTPS origin')
+    endpoints = (public['BOTCORD_APP_URL'], public['BOTCORD_HUB_BASE_URL'])
+    if endpoints not in (LEGACY_ENDPOINTS, SHARED_ENDPOINTS):
+        raise ValueError('US Test public entries must match a registered Web and Hub pair')
     parsed_database = urlsplit(database)
     backend_query = [('ssl' if name == 'sslmode' else name, value) for name, value in parse_qsl(parsed_database.query)]
     backend_database = urlunsplit(parsed_database._replace(scheme='postgresql+asyncpg', query=urlencode(backend_query)))
@@ -109,13 +115,13 @@ def prepare(environment):
     return result
 
 
-def reconcile(sts, ssm, values, *, add_missing_control_key=False):
+def reconcile(sts, ssm, values, *, add_missing_control_key=False, migrate_preview_endpoints=False):
     if sts.get_caller_identity()['Account'] != ACCOUNT or ssm.meta.region_name != REGION:
         raise ValueError('Unexpected AWS account or SSM region')
     response = ssm.get_parameters(Names=list(values), WithDecryption=True)
     existing = {item['Name']: item for item in response['Parameters']}
-    # Check every conflict before any write. One explicit repair may add only
-    # the missing mandatory Hub control seed to the first bound Test parameter.
+    # Check every conflict before any write. Repairs permit only the registered
+    # missing control seed or exact legacy-to-shared preview URL transition.
     repair = set()
     for name, item in existing.items():
         old = json.loads(item['Value'])
@@ -127,7 +133,16 @@ def reconcile(sts, ssm, values, *, add_missing_control_key=False):
                                 and CONTROL_KEY not in old
                                 and CONTROL_KEY in values[name]
                                 and old == {key: value for key, value in values[name].items() if key != CONTROL_KEY})
-            if not additive_control:
+            endpoint_migration = False
+            if migrate_preview_endpoints and name in ENDPOINT_FIELDS:
+                fields = ENDPOINT_FIELDS[name]
+                migrated = dict(old)
+                for field, legacy, shared in zip(fields, LEGACY_ENDPOINTS, SHARED_ENDPOINTS):
+                    if migrated.get(field) == legacy:
+                        migrated[field] = shared
+                endpoint_migration = (tuple(values[name].get(field) for field in fields) == SHARED_ENDPOINTS
+                                      and migrated == values[name])
+            if not additive_control and not endpoint_migration:
                 raise ValueError('Existing US Test parameter conflicts with approved input')
             repair.add(name)
     for name, fields in values.items():
@@ -146,7 +161,8 @@ def main():
         import boto3
         session = boto3.Session(region_name=REGION)
         reconcile(session.client('sts'), session.client('ssm'), prepare(os.environ),
-                  add_missing_control_key=os.environ.get('BOTCORD_US_TEST_ADD_MISSING_CONTROL_KEY') == 'true')
+                  add_missing_control_key=os.environ.get('BOTCORD_US_TEST_ADD_MISSING_CONTROL_KEY') == 'true',
+                  migrate_preview_endpoints=os.environ.get('BOTCORD_US_TEST_MIGRATE_PREVIEW_ENDPOINTS') == 'true')
         print('US Test: six parameters synchronized and verified; no values printed')
     except Exception:
         # Credentials can occur in SDK or URL parsing exceptions; do not print them.

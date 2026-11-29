@@ -19,8 +19,8 @@ def key(role, ref=MODULE.TEST_REF):
 def environment():
     return {'PREVIEW_DATABASE_URL': 'postgresql://postgres.fixture:fixture@db.' + MODULE.TEST_REF + '.supabase.co:5432/postgres',
             'BOTCORD_US_TEST_RUNTIME_JSON': json.dumps({'SUPABASE_SERVICE_ROLE_KEY': key('service_role'), 'JWT_SECRET': 'fixture-jwt', 'INTERNAL_API_SECRET': 'fixture-internal', 'CLOUD_GATEWAY_INGRESS_SECRET': 'fixture-gateway', 'BOTCORD_HUB_CONTROL_PRIVATE_KEY': base64.b64encode(b'x' * 32).decode()}),
-            'BOTCORD_APP_URL': 'https://fixture-web.cloudfront.net',
-            'BOTCORD_HUB_BASE_URL': 'https://fixture-api.cloudfront.net',
+            'BOTCORD_APP_URL': MODULE.LEGACY_ENDPOINTS[0],
+            'BOTCORD_HUB_BASE_URL': MODULE.LEGACY_ENDPOINTS[1],
             'BOTCORD_SUPABASE_URL': 'https://' + MODULE.TEST_REF + '.supabase.co',
             'BOTCORD_SUPABASE_ANON_KEY': key('anon')}
 
@@ -106,6 +106,88 @@ class TestUSParameters(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'conflicts'):
             MODULE.reconcile(sts, SSM(), prepared, add_missing_control_key=True)
         self.assertEqual(len(writes), 1)
+
+    def test_registered_endpoint_pairs_reject_cross_environment_or_ambiguous_urls(self):
+        source = environment()
+        source['BOTCORD_APP_URL'], source['BOTCORD_HUB_BASE_URL'] = MODULE.SHARED_ENDPOINTS
+        MODULE.prepare(source)
+        for app, hub in (
+            (MODULE.LEGACY_ENDPOINTS[0], MODULE.SHARED_ENDPOINTS[1]),
+            (MODULE.SHARED_ENDPOINTS[0], MODULE.LEGACY_ENDPOINTS[1]),
+            tuple(reversed(MODULE.SHARED_ENDPOINTS)),
+            ('https://www.botcord.chat', 'https://api.botcord.chat'),
+            ('https://fixture.cloudfront.net', MODULE.LEGACY_ENDPOINTS[1]),
+            ('https://user@web-test.botcord.chat', MODULE.SHARED_ENDPOINTS[1]),
+            ('https://web-test.botcord.chat:443', MODULE.SHARED_ENDPOINTS[1]),
+            (MODULE.SHARED_ENDPOINTS[0] + '/callback', MODULE.SHARED_ENDPOINTS[1]),
+            (MODULE.SHARED_ENDPOINTS[0] + '?next=/', MODULE.SHARED_ENDPOINTS[1]),
+        ):
+            with self.subTest(app=app, hub=hub):
+                source['BOTCORD_APP_URL'], source['BOTCORD_HUB_BASE_URL'] = app, hub
+                with self.assertRaisesRegex(ValueError, 'registered Web and Hub pair'):
+                    MODULE.prepare(source)
+
+    def test_explicit_endpoint_migration_updates_only_two_configs_and_is_retryable(self):
+        old = MODULE.prepare(environment())
+        source = environment()
+        source['BOTCORD_APP_URL'], source['BOTCORD_HUB_BASE_URL'] = MODULE.SHARED_ENDPOINTS
+        desired = MODULE.prepare(source)
+        state = {name: {'Name': name, 'Type': 'SecureString', 'Value': json.dumps(fields)}
+                 for name, fields in old.items()}
+        writes = []
+        class SSM:
+            meta = SimpleNamespace(region_name='us-east-1')
+            fail_backend_once = True
+            def get_parameters(self, **kwargs):
+                return {'Parameters': list(state.values())}
+            def put_parameter(self, **kwargs):
+                if self.fail_backend_once and kwargs['Name'] == '/botcord/test/botcord-backend/configs':
+                    self.fail_backend_once = False
+                    raise RuntimeError('fixture interruption')
+                writes.append(kwargs)
+                state[kwargs['Name']] = kwargs
+        sts = SimpleNamespace(get_caller_identity=lambda: {'Account': MODULE.ACCOUNT})
+        ssm = SSM()
+        with self.assertRaisesRegex(ValueError, 'conflicts'):
+            MODULE.reconcile(sts, ssm, desired)
+        self.assertEqual(writes, [])
+        with self.assertRaisesRegex(RuntimeError, 'fixture interruption'):
+            MODULE.reconcile(sts, ssm, desired, migrate_preview_endpoints=True)
+        self.assertEqual(len(writes), 1)
+        MODULE.reconcile(sts, ssm, desired, migrate_preview_endpoints=True)
+        MODULE.reconcile(sts, ssm, desired)
+        self.assertEqual({item['Name'] for item in writes}, set(MODULE.ENDPOINT_FIELDS))
+        self.assertEqual(len(writes), 2)
+        self.assertTrue(all(item['Overwrite'] for item in writes))
+        with self.assertRaisesRegex(ValueError, 'conflicts'):
+            MODULE.reconcile(sts, ssm, old, migrate_preview_endpoints=True)
+        self.assertEqual(len(writes), 2)
+
+    def test_endpoint_migration_checks_all_conflicts_before_writing(self):
+        source = environment()
+        source['BOTCORD_APP_URL'], source['BOTCORD_HUB_BASE_URL'] = MODULE.SHARED_ENDPOINTS
+        desired = MODULE.prepare(source)
+        original = MODULE.prepare(environment())
+        for name, field, bad_value in (
+            ('/botcord/test/botcord-backend/secrets', 'JWT_SECRET', 'unexpected'),
+            ('/botcord/test/botcord-backend/configs', 'BOTCORD_BACKGROUND_TASKS_ENABLED', 'true'),
+            ('/botcord/test/botcord-backend/configs', 'HUB_PUBLIC_BASE_URL', 'https://api.botcord.chat'),
+        ):
+            state = {path: {'Name': path, 'Type': 'SecureString', 'Value': json.dumps(fields)}
+                     for path, fields in original.items()}
+            conflicted = json.loads(state[name]['Value'])
+            conflicted[field] = bad_value
+            state[name]['Value'] = json.dumps(conflicted)
+            class SSM:
+                meta = SimpleNamespace(region_name='us-east-1')
+                def get_parameters(self, **kwargs):
+                    return {'Parameters': list(state.values())}
+                def put_parameter(self, **kwargs):
+                    raise AssertionError('Every conflict must be checked before any write')
+            sts = SimpleNamespace(get_caller_identity=lambda: {'Account': MODULE.ACCOUNT})
+            with self.subTest(name=name, field=field):
+                with self.assertRaisesRegex(ValueError, 'conflicts'):
+                    MODULE.reconcile(sts, SSM(), desired, migrate_preview_endpoints=True)
 
     def test_account_or_region_mismatch_does_not_read_or_write(self):
         class SSM:

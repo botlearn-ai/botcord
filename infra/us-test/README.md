@@ -24,7 +24,11 @@ Inputs remain in GitHub's existing secret stores:
 - Public USTest variables match the image release workflow: `BOTCORD_APP_URL`,
   `BOTCORD_HUB_BASE_URL`, `BOTCORD_SUPABASE_URL`, `BOTCORD_SUPABASE_ANON_KEY`,
   `BOTCORD_BETA_GATE_ENABLED=false`, `BOTCORD_SHOW_MESSAGE_STATUS=false`.
-  App/Hub URLs must be the dedicated CloudFront HTTPS preview domains.
+  App/Hub URLs must match one registered pair in role order. The existing pair is
+  `https://d10dq5ql2cnile.cloudfront.net` and `https://dyj0lk6smgyt2.cloudfront.net`.
+  The shared CloudFront pair is `https://web-test.botcord.chat` and
+  `https://api-test.botcord.chat`. Mixed pairs, production hosts, credentials,
+  explicit ports and additional URL components are rejected.
 
 The script validates the database host or pooler project identity, both legacy
 Supabase key roles/ref, AWS account/region and all six existing targets before
@@ -34,6 +38,23 @@ input `add_missing_control_key=true` may add only the missing Hub control seed t
 the existing US Test backend secrets document, while every existing field must
 remain exactly equal. It refuses rotation or any other difference. Successful writes are decrypted
 and compared in memory. No credential values enter arguments, files or logs.
+
+After the shared CloudFront aliases, DNS, browser CORS and Test Supabase callbacks
+are prepared, set the two USTest public variables to the shared pair and dispatch
+`sync-us-test-parameters.yml` with `migrate_preview_endpoints=true`. This explicit
+operation permits only the two frontend URL fields and two backend URL fields to
+move from the exact registered legacy URLs to the shared URLs. Every other field
+and all six documents are checked before the first write. Rerunning after an
+interrupted write completes the same transition. The flag does not permit a
+reverse transition or another configuration change.
+
+Parameter sync does not rebuild the compiled frontend or refresh existing Pod
+environment variables. Publish the frontend through `deploy-ouraca.yml` with
+`environment=test`, `component=frontend` and an exact previously CI-verified
+source SHA, then promote its digest through DevOps review and signed Flux.
+Refresh the backend through the reviewed DevOps configuration rollout after
+External Secrets has observed the new config. Keep the legacy previews available
+until both new hosts pass login, Hub API and WebSocket verification.
 
 Schema auto-create, cloud-agent execution and background tasks are initially
 disabled in US Test to avoid incidental work against the shared Preview data.
