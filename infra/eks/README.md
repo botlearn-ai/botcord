@@ -117,6 +117,21 @@ remain required. Infrastructure contracts have an opt-in
 from approved `main` after review, without changing environment protection.
 It neither executes migrations nor repairs capture data.
 
+Manual Ouraca releases use the thin `release-ouraca.yml` dispatch wrapper;
+`deploy-ouraca.yml` is reusable only, so OIDC always receives the trusted
+`job_workflow_ref` claim. All component, environment, source, migration,
+rollback/redeploy and exact-image inputs remain available through the wrapper.
+
+After merging the runner migration, verify without publishing a candidate:
+read the backend image from the reviewed current Test GitOps manifest, then
+run `infra-check.yml` on `main` with `verify_ouraca_runner=true` and
+`expected_test_image` set to that full immutable image. This invokes the same
+HK release job and backend read-only database gate. It verifies AWS identity,
+ARM64 Docker, ECR login and signed Flux/Pod state against the supplied reviewed
+image; `verify_only` skips candidate build, tag publication and artifact upload.
+It is restricted to Test, normal mode and `run_migrations=false`. Never obtain
+the expected digest from the workload being verified.
+
 The separate manually invoked Dokploy personal-development path uses
 `ubuntu-24.04-arm` with the `DokployTest` environment and the independent
 ECR-only OIDC role `botcord-github-dokploy-test`. It retains the existing

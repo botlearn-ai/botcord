@@ -14,6 +14,14 @@ on:
       - frontend/vercel.json
   workflow_dispatch:
     inputs:
+      verify_ouraca_runner:
+        description: Verify the HK runner, read-only Test database and signed runtime without publication
+        type: boolean
+        default: false
+      expected_test_image:
+        description: Exact backend image digest from reviewed signed Test GitOps configuration
+        type: string
+        default: ''
       verify_hosted_database:
         description: Verify USTest database and existing schema using read-only sessions
         type: boolean
@@ -62,3 +70,20 @@ jobs:
               raise SystemExit("Missing USTest database configuration")
           print(json.dumps(dict(DATABASE_URL=os.environ["DATABASE_URL"], DATABASE_SCHEMA=os.environ["DATABASE_SCHEMA"])))
           PYTHON
+
+  ouraca-runner:
+    if: github.event_name == 'workflow_dispatch' && inputs.verify_ouraca_runner
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/deploy-ouraca.yml
+    with:
+      component: backend
+      environment: test
+      ref: ${{ github.sha }}
+      verify_only: true
+      run_migrations: false
+      image: ${{ inputs.expected_test_image }}
+    secrets:
+      PREVIEW_DATABASE_URL: ${{ secrets.PREVIEW_DATABASE_URL }}

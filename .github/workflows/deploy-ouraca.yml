@@ -20,36 +20,14 @@ on:
       publish_mode:
         type: string
         default: normal
+      verify_only:
+        description: Read current Test state without building or publishing any candidate
+        type: boolean
+        default: false
       run_migrations:
         type: boolean
         default: false
       image:
-        type: string
-        default: ''
-  workflow_dispatch:
-    inputs:
-      component:
-        type: choice
-        options: [frontend, backend, gateway-ingress]
-        required: true
-      environment:
-        type: choice
-        options: [prod, test]
-        default: prod
-      ref:
-        description: Exact CI-verified source SHA; rollback/redeploy require a historical artifact
-        type: string
-        required: true
-      publish_mode:
-        type: choice
-        options: [normal, rollback, redeploy]
-        default: normal
-      run_migrations:
-        description: Run production SQL migrations before publishing any candidate marker
-        type: boolean
-        default: false
-      image:
-        description: Optional exact immutable historical component image
         type: string
         default: ''
 
@@ -70,6 +48,9 @@ jobs:
       RELEASE_COMPONENT: ${{ inputs.component }}
       RELEASE_ENVIRONMENT: ${{ inputs.environment }}
       RELEASE_MODE: ${{ inputs.publish_mode }}
+      VERIFY_ONLY: ${{ inputs.verify_only }}
+      RUN_MIGRATIONS: ${{ inputs.run_migrations }}
+      VERIFY_IMAGE: ${{ inputs.image }}
       PROD_CLUSTER: ${{ vars.BOTCORD_PRODUCTION_CLUSTER }}
       TEST_CLUSTER: ${{ vars.BOTCORD_TEST_CLUSTER }}
     steps:
@@ -77,6 +58,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
+          if [[ "$VERIFY_ONLY" == true ]]; then
+            test "$RELEASE_ENVIRONMENT" = test
+            test "$RUN_MIGRATIONS" = false
+            test "$RELEASE_MODE" = normal
+            [[ "$VERIFY_IMAGE" =~ ^928112001319[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/botlearn-ai/botcord-${RELEASE_COMPONENT}@sha256:[0-9a-f]{64}$ ]] || { echo "Verification requires the exact reviewed Test component digest" >&2; exit 1; }
+          fi
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           case "$RELEASE_COMPONENT" in frontend|backend|gateway-ingress) ;; *) exit 1;; esac
           case "$RELEASE_ENVIRONMENT" in
@@ -200,6 +187,9 @@ jobs:
       RELEASE_COMPONENT: ${{ inputs.component }}
       RELEASE_ENVIRONMENT: ${{ inputs.environment }}
       RELEASE_MODE: ${{ inputs.publish_mode }}
+      VERIFY_ONLY: ${{ inputs.verify_only }}
+      RUN_MIGRATIONS: ${{ inputs.run_migrations }}
+      VERIFY_IMAGE: ${{ inputs.image }}
       HISTORICAL_IMAGE: ${{ inputs.image }}
       SOURCE_SHA: ${{ inputs.ref }}
       PROD_CLUSTER: ${{ vars.BOTCORD_PRODUCTION_CLUSTER }}
@@ -215,6 +205,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
+          if [[ "$VERIFY_ONLY" == true ]]; then
+            test "$RELEASE_ENVIRONMENT" = test
+            test "$RUN_MIGRATIONS" = false
+            test "$RELEASE_MODE" = normal
+            [[ "$VERIFY_IMAGE" =~ ^928112001319[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/botlearn-ai/botcord-${RELEASE_COMPONENT}@sha256:[0-9a-f]{64}$ ]] || { echo "Verification requires the exact reviewed Test component digest" >&2; exit 1; }
+          fi
           case "$RELEASE_COMPONENT" in frontend|backend|gateway-ingress) ;; *) exit 1;; esac
           case "$RELEASE_ENVIRONMENT" in
             prod) test "$PROD_CLUSTER" = us-ouraca ;;
@@ -274,13 +270,14 @@ jobs:
       - name: Verify Buildx uses the isolated Docker configuration
         run: docker buildx version
       - name: Restore original candidate record on rerun
-        if: github.run_attempt != 1
+        if: ${{ !inputs.verify_only && github.run_attempt != 1 }}
         uses: actions/download-artifact@v4
         with:
           name: ouraca-${{ inputs.environment }}-${{ inputs.component }}-candidate
           path: ${{ runner.temp }}/ouraca-${{ github.run_id }}-${{ inputs.environment }}-${{ inputs.component }}-candidate
       - name: Build or recover the immutable candidate after the Release migration gate
         id: candidate
+        if: ${{ !inputs.verify_only }}
         working-directory: source
         env:
           NEXT_PUBLIC_APP_URL: ${{ vars.BOTCORD_APP_URL || (inputs.environment == 'prod' && vars.BOTCORD_PROD_APP_URL || '') }}
@@ -293,7 +290,7 @@ jobs:
         run: python3 "$BOTCORD_RELEASE_CONTROL_ROOT/infra/eks/ouraca_release.py" candidate --component "$RELEASE_COMPONENT" --environment "$RELEASE_ENVIRONMENT" --mode "$RELEASE_MODE" --image "$HISTORICAL_IMAGE" --record "$RUNNER_TEMP/ouraca-$GITHUB_RUN_ID-$RELEASE_ENVIRONMENT-$RELEASE_COMPONENT-candidate/record.json"
       - name: Preserve immutable candidate identity
         uses: actions/upload-artifact@v4
-        if: github.run_attempt == 1
+        if: ${{ !inputs.verify_only && github.run_attempt == 1 }}
         with:
           name: ouraca-${{ inputs.environment }}-${{ inputs.component }}-candidate
           path: ${{ runner.temp }}/ouraca-${{ github.run_id }}-${{ inputs.environment }}-${{ inputs.component }}-candidate/record.json
@@ -301,7 +298,7 @@ jobs:
           if-no-files-found: error
       - name: Await reviewed signed Flux artifact and verify actual us-ouraca imageIDs
         env:
-          EXPECTED_IMAGE: ${{ steps.candidate.outputs.image }}
+          EXPECTED_IMAGE: ${{ inputs.verify_only && inputs.image || steps.candidate.outputs.image }}
         run: python3 "$BOTCORD_RELEASE_CONTROL_ROOT/infra/eks/ouraca_release.py" wait --component "$RELEASE_COMPONENT" --environment "$RELEASE_ENVIRONMENT" --image "$EXPECTED_IMAGE"
       - name: Remove isolated credentials
         if: always()

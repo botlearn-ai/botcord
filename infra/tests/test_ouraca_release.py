@@ -181,6 +181,36 @@ class CandidateRecordTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_readonly_runner_verification_is_test_only_and_cannot_publish(self):
+        workflow = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
+        preflight = workflow.split('  preflight:\n', 1)[1].split('  migrate:\n', 1)[0]
+        script = textwrap.dedent(preflight.split('        run: |\n', 1)[1].split('      - uses:', 1)[0])
+        base = dict(os.environ, GITHUB_REF='refs/heads/main', SOURCE_SHA=SHA,
+                    RELEASE_COMPONENT='backend', RELEASE_ENVIRONMENT='test',
+                    RELEASE_MODE='normal', VERIFY_ONLY='true', RUN_MIGRATIONS='false',
+                    VERIFY_IMAGE=IMAGE, PROD_CLUSTER='us-ouraca', TEST_CLUSTER='us-ouraca')
+        for changed, succeeds in [({}, True), ({'RELEASE_ENVIRONMENT': 'prod'}, False),
+                                  ({'RUN_MIGRATIONS': 'true'}, False),
+                                  ({'VERIFY_IMAGE': ''}, False),
+                                  ({'VERIFY_IMAGE': IMAGE.split('@')[0] + ':test'}, False),
+                                  ({'VERIFY_IMAGE': IMAGE.replace('backend@', 'frontend@')}, False),
+                                  ({'RELEASE_MODE': 'rollback'}, False)]:
+            result = subprocess.run(['bash', '-c', script], env=dict(base, **changed), capture_output=True)
+            with self.subTest(changed=changed):
+                self.assertEqual(result.returncode == 0, succeeds)
+        self.assertIn('if: ${{ !inputs.verify_only }}', workflow.split('        id: candidate\n', 1)[1])
+        self.assertIn('if: ${{ !inputs.verify_only && github.run_attempt == 1 }}', workflow)
+        self.assertIn('if: ${{ !inputs.verify_only && github.run_attempt != 1 }}', workflow)
+        self.assertIn('inputs.verify_only && inputs.image || steps.candidate.outputs.image', workflow)
+        dispatch = (ROOT / '.github/workflows/release-ouraca.yml').read_text()
+        for field in ('component', 'environment', 'ref', 'publish_mode', 'verify_only', 'run_migrations', 'image'):
+            self.assertIn(field + ': ${{ inputs.' + field + ' }}', dispatch)
+        infra = (ROOT / '.github/workflows/infra-check.yml').read_text().split('  ouraca-runner:\n')[1]
+        self.assertIn('uses: ./.github/workflows/deploy-ouraca.yml', infra)
+        self.assertIn('verify_only: true', infra)
+        self.assertIn('run_migrations: false', infra)
+        self.assertIn('image: ${{ inputs.expected_test_image }}', infra)
+
     def test_old_backend_and_gateway_writes_are_permanently_removed(self):
         for filename in ('deploy-backend.yml', 'deploy-gateway-ingress.yml'):
             content = (ROOT / '.github/workflows' / filename).read_text()
@@ -217,8 +247,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('frontend-ready', content)
         self.assertIn('expected_image: ${{ inputs.frontend_image }}', content)
         manual = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
-        self.assertIn('workflow_dispatch:', manual)
-        self.assertIn('options: [normal, rollback, redeploy]', manual)
+        self.assertNotIn('workflow_dispatch:', manual)
+        dispatch = (ROOT / '.github/workflows/release-ouraca.yml').read_text()
+        self.assertIn('workflow_dispatch:', dispatch)
+        self.assertIn('uses: ./.github/workflows/deploy-ouraca.yml', dispatch)
+        self.assertIn('id-token: write', dispatch)
+        self.assertIn('options: [normal, rollback, redeploy]', dispatch)
         self.assertIn('needs: [preflight, migrate]', manual)
         self.assertLess(manual.index('test "$PROD_CLUSTER" = us-ouraca'), manual.index('  migrate:'))
 

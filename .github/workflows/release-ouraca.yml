@@ -1,0 +1,57 @@
+name: Deploy BotCord us-ouraca manually
+
+# Thin dispatch wrapper preserves the reusable workflow's OIDC identity.
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        type: choice
+        options: [frontend, backend, gateway-ingress]
+        required: true
+      environment:
+        type: choice
+        options: [prod, test]
+        default: prod
+      ref:
+        description: Exact CI-verified source SHA; rollback/redeploy require a historical artifact
+        type: string
+        required: true
+      publish_mode:
+        type: choice
+        options: [normal, rollback, redeploy]
+        default: normal
+      verify_only:
+        description: Verify current Test runtime and runner portability without publication
+        type: boolean
+        default: false
+      run_migrations:
+        description: Run production SQL migrations before publishing any candidate marker
+        type: boolean
+        default: false
+      image:
+        description: Exact historical image, or reviewed Test image required for verify_only
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  release:
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/deploy-ouraca.yml
+    with:
+      component: ${{ inputs.component }}
+      environment: ${{ inputs.environment }}
+      ref: ${{ inputs.ref }}
+      publish_mode: ${{ inputs.publish_mode }}
+      verify_only: ${{ inputs.verify_only }}
+      run_migrations: ${{ inputs.run_migrations }}
+      image: ${{ inputs.image }}
+    secrets:
+      PRODUCTION_DATABASE_URL: ${{ inputs.environment == 'prod' && (inputs.component == 'backend' || inputs.run_migrations) && secrets.PRODUCTION_DATABASE_URL || '' }}
+      PREVIEW_DATABASE_URL: ${{ inputs.environment == 'test' && inputs.component == 'backend' && secrets.PREVIEW_DATABASE_URL || '' }}
