@@ -50,3 +50,56 @@ def test_matching_supavisor_pooler_identity_is_allowed():
     c = config()
     c["database_url"] = "postgresql://postgres.fzchrymqyrzolvkfwgds@aws-0-us-east-1.pooler.supabase.com/postgres"
     module.validate_config(c)
+
+
+def fixture_room():
+    return {"marker": "fixture", "rooms": {"rm_fixture": "ag_sender"}}
+
+
+def room_row():
+    return ("rm_fixture", "ag_sender", "fixture", "agent", "private", "invite_only", None)
+
+
+def test_only_captured_room_with_exact_identity_is_accepted():
+    module.validate_room_rows([room_row()], fixture_room())
+
+
+def test_unrecorded_room_is_rejected_even_with_fixture_owner_and_members():
+    row = ("rm_unrecorded", *room_row()[1:])
+    with pytest.raises(AssertionError, match="Unexpected fixture room"):
+        module.validate_room_rows([room_row(), row], fixture_room())
+
+
+@pytest.mark.parametrize("index,value", [(1, "ag_other"), (2, "other-name"), (3, "human"), (4, "public"), (5, "open"), (6, "another-space")])
+def test_captured_room_identity_change_is_rejected(index, value):
+    row = list(room_row())
+    row[index] = value
+    with pytest.raises(AssertionError, match="room identity changed"):
+        module.validate_room_rows([tuple(row)], fixture_room())
+
+
+def test_missing_captured_room_is_rejected():
+    with pytest.raises(AssertionError):
+        module.validate_room_rows([], fixture_room())
+
+
+def test_only_fixture_personal_space_owner_role_is_accepted():
+    module.validate_space_bindings([("binding", "membership", None, "owner")], "membership")
+
+
+@pytest.mark.parametrize("rows", [
+    [],
+    [("binding", "another-membership", None, "owner")],
+    [("binding", "membership", None, "admin")],
+    [("binding", None, "agent-membership", "participant")],
+    [("binding", "membership", None, "owner"), ("extra", "membership", None, "member")],
+])
+def test_unexpected_personal_space_binding_is_preserved_by_rejection(rows):
+    with pytest.raises(AssertionError, match="Unexpected personal space role binding"):
+        module.validate_space_bindings(rows, "membership")
+
+
+@pytest.mark.parametrize("members", [[("ag_sender",), ("ag_receiver",), ("ag_external",)], [("ag_sender",)]])
+def test_extra_or_missing_room_member_aborts_cleanup(members):
+    with pytest.raises(AssertionError, match="Unexpected fixture room member"):
+        module.validate_room_members(members, ["ag_sender", "ag_receiver"])

@@ -115,7 +115,11 @@ It provisions two temporary agents without executing any runtime or supplier
 call, joins only these agents to a private invite-only room, then checks a
 signed Hub message, authenticated WebSocket inbox notification and inbox read.
 Finally it deletes only rows proved to belong to this invocation and verifies
-Auth absence. Cleanup rejects external participants, unexpected owned agents or
+Auth absence. Room cleanup requires the exact captured creation response ID,
+owner, invocation marker, private/invite-only properties and exact member set;
+unrecorded rooms are preserved by failing closed. Personal space cleanup accepts
+only the temporary identity’s single owner role, rejecting any extra binding.
+Cleanup rejects external participants, unexpected owned agents or
 financial balances; unknown foreign-key dependencies roll the transaction back
 and leave the exact fixture marker/Auth ID for controlled recovery. It never
 uses an existing user's agent, daemon, room or gateway connection.

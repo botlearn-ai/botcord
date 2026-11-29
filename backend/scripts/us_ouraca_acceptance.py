@@ -61,6 +61,34 @@ def validate_config(c):
         require(isinstance(c[key], str) and c[key], "Acceptance boundary failed")
 
 
+
+def validate_room_rows(rows, fixture):
+    """Membership alone never proves a room was created by this invocation."""
+    require({row[0] for row in rows} == set(fixture["rooms"]), "Unexpected fixture room relationship")
+    for room_id, owner, name, owner_type, visibility, policy, space_id in rows:
+        require(
+            owner == fixture["rooms"][room_id]
+            and name == fixture["marker"]
+            and owner_type == "agent"
+            and visibility == "private"
+            and policy == "invite_only"
+            and space_id is None,
+            "Fixture room identity changed",
+        )
+
+
+def validate_room_members(rows, agents):
+    require({row[0] for row in rows} == set(agents), "Unexpected fixture room member")
+
+
+def validate_space_bindings(rows, membership):
+    require(
+        len(rows) == 1
+        and rows[0][1:] == (membership, None, "owner"),
+        "Unexpected personal space role binding",
+    )
+
+
 def cleanup_database(c, fixture):
     """Delete only proven fixture rows; rollback on unknown relationships or money."""
     with closing(psycopg2.connect(c["database_url"], connect_timeout=15)) as conn, conn:
@@ -84,28 +112,43 @@ def cleanup_database(c, fixture):
             # No message may have escaped the two fixture-owned agents.
             q.execute("SELECT 1 FROM message_records WHERE (sender_id=ANY(%s) OR receiver_id=ANY(%s)) AND (sender_id<>ALL(%s) OR receiver_id<>ALL(%s)) LIMIT 1", (agents, agents, agents, agents))
             require(q.fetchone() is None, "Nonfixture message relationship")
-            q.execute("SELECT room_id FROM room_members WHERE agent_id=ANY(%s)", (owners,))
-            rooms = list({x[0] for x in q.fetchall()})
-            if rooms:
-                q.execute("SELECT 1 FROM room_members WHERE room_id=ANY(%s) AND agent_id<>ALL(%s) LIMIT 1", (rooms, owners))
-                require(q.fetchone() is None, "Nonfixture room participant")
+            rooms = list(fixture["rooms"])
+            q.execute("SELECT room_id,owner_id,name,owner_type,visibility,join_policy,space_id FROM rooms WHERE owner_id=ANY(%s) OR room_id=ANY(%s) OR room_id IN (SELECT room_id FROM room_members WHERE agent_id=ANY(%s)) FOR UPDATE", (owners, rooms, owners))
+            validate_room_rows(q.fetchall(), fixture)
+            for room_id in rooms:
+                q.execute("SELECT agent_id FROM room_members WHERE room_id=%s FOR UPDATE", (room_id,))
+                validate_room_members(q.fetchall(), agents)
             q.execute("DELETE FROM message_records WHERE sender_id=ANY(%s) AND receiver_id=ANY(%s)", (agents, agents))
             # Explicit fixture-only tables. Any unhandled FK aborts this transaction.
             for table in ("agent_presence_connections", "agent_presence", "agent_status_settings", "agent_sender_reply_rules", "used_nonces", "signing_keys", "challenges", "agent_ownerships", "agent_management_grants", "daemon_agent_cleanups"):
                 q.execute(sql.SQL("DELETE FROM {} WHERE agent_id=ANY(%s)").format(sql.Identifier(table)), (agents,))
             q.execute("DELETE FROM room_members WHERE room_id=ANY(%s) AND agent_id=ANY(%s)", (rooms, owners))
-            q.execute("DELETE FROM rooms WHERE room_id=ANY(%s)", (rooms,))
+            for room_id, owner in fixture["rooms"].items():
+                q.execute("DELETE FROM rooms WHERE room_id=%s AND owner_id=%s AND name=%s AND owner_type='agent' AND visibility='private' AND join_policy='invite_only' AND space_id IS NULL", (room_id, owner, fixture["marker"]))
+                require(q.rowcount == 1, "Fixture room delete identity mismatch")
             q.execute("DELETE FROM wallet_accounts WHERE owner_id=ANY(%s)", (owners,))
             q.execute("DELETE FROM agents WHERE agent_id=ANY(%s) AND user_id=%s", (agents, uid))
             q.execute("DELETE FROM daemon_install_tickets WHERE user_id=%s AND label=%s", (uid, fixture["marker"]))
             q.execute("DELETE FROM daemon_instances WHERE id=ANY(%s) AND user_id=%s", (daemons, uid))
-            q.execute("SELECT space_id FROM personal_spaces WHERE user_id=%s", (uid,))
+            q.execute("SELECT p.space_id FROM personal_spaces p JOIN spaces s ON s.id=p.space_id WHERE p.user_id=%s AND s.kind='personal' FOR UPDATE", (uid,))
             spaces = [x[0] for x in q.fetchall()]
             require(len(spaces) <= 1, "Acceptance boundary failed")
             for space in spaces:
                 q.execute("SELECT 1 FROM space_user_memberships WHERE space_id=%s AND user_id<>%s LIMIT 1", (space, uid))
                 require(q.fetchone() is None, "Acceptance boundary failed")
-                q.execute("DELETE FROM space_role_bindings WHERE space_id=%s", (space,))
+                q.execute("SELECT id FROM space_user_memberships WHERE space_id=%s AND user_id=%s FOR UPDATE", (space, uid))
+                memberships = q.fetchall()
+                require(len(memberships) == 1, "Unexpected personal space membership")
+                membership = memberships[0][0]
+                q.execute("SELECT id,user_membership_id,agent_membership_id,role_key FROM space_role_bindings WHERE space_id=%s FOR UPDATE", (space,))
+                bindings = q.fetchall()
+                validate_space_bindings(bindings, membership)
+                q.execute("SELECT 1 FROM space_agent_memberships WHERE space_id=%s LIMIT 1", (space,))
+                require(q.fetchone() is None, "Unexpected personal space agent membership")
+                q.execute("SELECT 1 FROM space_audit_events WHERE space_id=%s AND actor_user_id<>%s LIMIT 1", (space, uid))
+                require(q.fetchone() is None, "Unexpected personal space audit actor")
+                q.execute("DELETE FROM space_role_bindings WHERE id=%s AND space_id=%s AND user_membership_id=%s AND agent_membership_id IS NULL AND role_key='owner'", (bindings[0][0], space, membership))
+                require(q.rowcount == 1, "Personal space owner binding changed")
                 q.execute("DELETE FROM space_audit_events WHERE space_id=%s AND actor_user_id=%s", (space, uid))
                 q.execute("DELETE FROM space_user_memberships WHERE space_id=%s AND user_id=%s", (space, uid))
                 q.execute("DELETE FROM personal_spaces WHERE space_id=%s AND user_id=%s", (space, uid))
@@ -120,7 +163,7 @@ def cleanup_database(c, fixture):
 async def run(c):
     validate_config(c)
     marker = "ouraca-smoke-" + uuid.uuid4().hex[:20]
-    f = {"marker": marker, "email": marker + "@example.invalid", "agents": [], "daemons": []}
+    f = {"marker": marker, "email": marker + "@example.invalid", "agents": [], "daemons": [], "rooms": {}}
     password = uuid.uuid4().hex + uuid.uuid4().hex
     service_headers = {"apikey": c["service"], "Authorization": "Bearer " + c["service"]}
     async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
@@ -184,6 +227,7 @@ const fs=require('node:fs');const p=JSON.parse(fs.readFileSync(0,'utf8'));const 
                     await request("PATCH", c["hub"] + "/registry/agents/" + receiver_id + "/policy", headers=rh, body={"message_policy": "open"})
                     room = await request("POST", c["hub"] + "/hub/rooms", headers=ah, body={"name": marker, "visibility": "private", "join_policy": "invite_only", "member_ids": [receiver_id]}, status=201)
                     room_id = room["room_id"]
+                    f["rooms"][room_id] = aid
                     require(room["visibility"] == "private" and room["join_policy"] == "invite_only", "Acceptance boundary failed")
                     require({m["agent_id"] for m in room["members"]} == set(f["agents"]), "Acceptance boundary failed")
                     async with connect(c["hub"].replace("https://", "wss://") + "/hub/ws", open_timeout=20, proxy=None) as inbox:
