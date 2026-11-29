@@ -1,87 +1,82 @@
-# Production frontend delivery
+# BotCord EKS delivery
 
-Production is `www.botcord.chat` → CloudFront → dedicated ALB → US `aibrary`
-EKS, namespace `prod`. Backend and database remain separate delivery units.
+BotCord migration is explicitly staged by repository variables. Set
+`BOTCORD_PRODUCTION_CLUSTER=us-ouraca` only after the reviewed DevOps overlays,
+Flux declarations, secrets, storage and production cutover are ready. Set
+`BOTCORD_TEST_CLUSTER=us-ouraca` independently after the isolated US Test
+resources and `USTest` environment are ready. Until enabled, existing legacy
+entry points retain their current behavior; this change does not restore the
+retired DevOps host sync workflow. Never enable production midway through an
+active Release. Freeze releases during the cutover.
 
-## Normal Release (single entry, reviewed configuration)
+## Production Release
 
-Run **Release** from `main`, choose `source_branch` and `targets` as before.
-`frontend` changes only the frontend; `both`/`all` include backend and gateway.
-Database migration stays optional and defaults to false.
+Run **Release** from `main`, selecting the existing source and `targets`.
+Preparation freezes the exact source/version and requires successful source CI.
+On us-ouraca, the common preflight skips the legacy frontend review/sync gate;
+optional SQL migrations run in `Production` before any component candidate is
+published. Then each selected component builds an ARM64, source/run-labelled
+immutable artifact. Hotfix builds use the same normal candidate path.
 
-1. Freeze source SHA, release version and archive in a run-scoped artifact.
-   For `main`, the event commit is used even if main advances in the queue.
-   Require successful CI for that exact source before preparing production.
-2. Build the ARM64 ECR candidate with source/run provenance. Production images
-   are digest-pinned; a stable `release-<sha>-<run>` discovery tag is published.
-3. DevOps **BotCord Frontend Release PR** discovers release markers on its
-   schedule and opens an image-only PR. Review and merge that PR. This is the
-   only deliberate human approval step; neither workflow approves or merges it.
-4. Release waits up to two hours for the exact digest in the clean, synchronized
-   `/www/devops` checkout. **Sync to DevOps**, not the application, updates it.
-   Wrong identity, image/source/platform, runtime configuration or drift fails
-   the preflight. No backend/gateway rollout or optional DB migration starts
-   before the common release preflight succeeds.
-5. Deploy the same reviewed digest, verify all Pods Ready/imageIDs, ALB TLS
-   health, then normal public CloudFront HTML/static assets, static cache hits,
-   dynamic cache misses and the missing-code auth callback redirect.
-6. Promote `release/latest` and publish the GitHub Release only after all
-   selected deployments pass. Multi-service rollout is not runtime-atomic;
-   failures do not silently revert other services or database changes.
+Each component publishes `ouraca-release-<source SHA>-<run ID>` only after its
+migration gate succeeds. DevOps **BotCord US release PR** opens a separate,
+image-only PR against `eks/us-ouraca/apps/botcord/prod/kustomization.yaml`.
+Review/merge every selected component PR. The application neither merges PRs
+nor mutates Kubernetes workloads. Component PRs are independent; this is not an
+atomic multi-component rollout.
 
-The two-hour wait can be resumed with **Re-run failed jobs** after the PR and
-Sync complete. **Re-run all jobs** restores the original source/version artifact
-and reuses the candidate; it never resolves a moving branch or overwrites the
-candidate tag. Snapshots expire after 30 days; start a new Release if absent.
-ECR currently permits mutable tags, so the captured digest is authoritative;
-marker drift or an existing marker with conflicting provenance stops release.
+After review, signed OCI publication and Flux reconciliation, each component
+checks the live `ouraca-gitops` cosign source, Git revision, matching Flux source
+revision, Flux ownership, updated/ready replica counts and every actual Pod
+`imageID` in `botcord-prod`. Only then may Release advance `release/latest` and
+publish the GitHub Release. ALB, CloudFront and real authenticated business
+acceptance remain separate required deployment checks.
 
-The DevOps workflow has a manual `candidate_tag` input for immediate discovery
-or a historical candidate. It requires no new cross-repository credentials:
-DevOps uses its existing repository-scoped App; BotCord only reads the synced
-checkout. GitHub cron delivery can be delayed; it is not a five-minute SLA.
+## Manual recovery and rollback
 
-## Manual preparation and rollback
+**Deploy BotCord us-ouraca** is the independent manual entry for one component.
+Run its workflow from `main` and provide an exact, CI-verified source SHA.
+`run_migrations` optionally executes SQL in `Production` before candidate
+publication; it defaults to false. The frontend build remains in
+`FrontendProduction`; backend/gateway use `Production`.
 
-**Deploy Frontend Production** with `build_only=true` still builds an isolated
-`prod-<sha>-<run>-<attempt>` candidate without requesting a PR or deploying.
-After a separately reviewed digest PR and Sync, `build_only=false` accepts a
-source branch or exact SHA and verifies its provenance before deployment.
+Rollback and redeploy reuse a historical immutable artifact and never rebuild.
+Each component resolves a unique digest carrying its original
+`prod-<source SHA>-<build run>-<attempt>` tag. If ambiguous, the manual entry
+accepts an explicit immutable `image`; Release's frontend override remains
+`frontend_image`. Historical artifacts require the exact source revision,
+Linux ARM64 platform and original prod provenance. Older unlabelled images are
+not eligible for automatic rollback. Rollback markers use
+`ouraca-rollback-<source SHA>-<request run>` and require a fresh digest review.
+Database/volume state rollback must follow the migration runbook; an image
+rollback does not restore data.
 
-`release/latest` redeploys the current reviewed digest only when it matches the
-frozen source; `release/*` rollback resolves a unique prior source-addressed ECR
-digest. Neither mode rebuilds with today's configuration. If several historical
-candidates exist, supply `frontend_image` as the full immutable ECR digest. A
-`rollback-<sha>-<run>` marker requests review of that exact historical artifact.
-Legacy images still need the original production tag, exact source revision and
-Linux ARM64 platform. For a manual application rollback, review/pin the previous
-immutable EKS digest and redeploy its exact source. For an edge rollback, restore the GoDaddy `www` CNAME
-to `k8s-prod-botcordf-f9ac4ffdde-618604690.us-east-1.elb.amazonaws.com`. Existing
-Vercel deployments remain a second-level fallback; Git auto-deploy is disabled
-by `frontend/vercel.json`, while deliberate CLI emergency deployments remain
-possible. No workflow deletes the Vercel project or edits DNS.
+Reruns reuse an existing request marker and verify its source/digest instead of
+overwriting it. Review/Flux waits time out after two hours and fail closed.
+No /www/devops checkout, cross-repository PAT, kubectl apply or rollout restart
+is involved in us-ouraca delivery.
 
-GoDaddy now owns the apex 301 to `https://www.botcord.chat`; it is not a Vercel
-redirect. Its deep-link/query preservation limitations are independent of this
-pipeline. Canonical links should use `www`. A retained Vercel deployment and
-its domain/TLS bindings must be verified before any future DNS rollback.
+## US Test and configuration
 
-## Configuration and one-time migration
+After a successful push CI for an exact `main` commit, **Deploy verified main to
+us-ouraca Test** builds all three components and publishes isolated
+`ouraca-test-release-<source SHA>-<run ID>` markers. DevOps review updates only
+`apps/botcord/test/kustomization.yaml`; runtime checks target `botcord-test`.
+This is a separate workflow to avoid waiting on its own running CI. Enabling
+US Test disables the automatic Hong Kong Dokploy deployment from CI; the
+Dokploy workflow remains manually available for personal development.
 
-Use the dedicated `FrontendProduction` environment restricted to `main`.
-Required public build variables: `BOTCORD_PROD_APP_URL`,
-`BOTCORD_PROD_HUB_BASE_URL`, `BOTCORD_PROD_SUPABASE_URL`,
-`BOTCORD_PROD_SUPABASE_ANON_KEY`, `BOTCORD_PROD_BETA_GATE_ENABLED`,
-`BOTCORD_PROD_SHOW_MESSAGE_STATUS`; `BOTCORD_PROD_GA_ID` is optional.
-Both flags must be literal `true`/`false`. Values must match the reviewed
-ConfigMap; runtime environment cannot repair a previously built browser bundle.
-Database credentials remain in `prod/botcord-frontend-runtime`, never build args.
+`FrontendProduction` retains existing public `BOTCORD_PROD_*` build variables.
+`USTest` requires independent `BOTCORD_APP_URL`, `BOTCORD_HUB_BASE_URL`,
+`BOTCORD_SUPABASE_URL`, `BOTCORD_SUPABASE_ANON_KEY`. Optional
+`BOTCORD_BETA_GATE_ENABLED`, `BOTCORD_GA_ID`, `BOTCORD_SHOW_MESSAGE_STATUS`
+default to the Dockerfile behavior (false, empty, true). Both flags, if supplied,
+must be literal `true`/`false`. Test never falls back to production variables.
+Public browser configuration must match the reviewed runtime configuration;
+runtime env cannot repair a built frontend bundle.
 
-**Prepare Frontend Production Configuration** is a one-time migration tool,
-not part of normal release. It reads existing Vercel production configuration;
-`create_secret=true` creates the dedicated Secret only when absent and never
-overwrites one. Its public artifact is retained for one day; private values
-are not logged or uploaded. Do not rerun it as ordinary production setup.
-
-Automated checks are anonymous/read-only. They do not replace real login,
-OAuth completion, payment or database business validation.
+The runner requires read-only EKS access to `ouraca-gitops` OCIRepository,
+`botcord-prod` / `botcord-test` Flux Kustomizations, Deployments and Pods, plus
+ECR build/push/read permissions in the fixed US account. Runtime secrets remain
+in environment SSM/External Secrets and are not read by these verification
+steps. No extra cross-repository credential is required.

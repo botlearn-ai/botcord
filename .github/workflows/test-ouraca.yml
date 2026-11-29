@@ -1,0 +1,30 @@
+name: Deploy verified main to us-ouraca Test
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  test:
+    if: >-
+      vars.BOTCORD_TEST_CLUSTER == 'us-ouraca' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == 'botlearn-ai/botcord'
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [frontend, backend, gateway-ingress]
+    uses: ./.github/workflows/deploy-ouraca.yml
+    with:
+      component: ${{ matrix.component }}
+      environment: test
+      ref: ${{ github.event.workflow_run.head_sha }}
+    secrets: inherit

@@ -1,6 +1,6 @@
 name: CI
 
-# Pull requests run validation only. Pushes to main deploy the shared Dokploy test environment.
+# Pull requests validate only. Successful main CI drives the explicitly selected test delivery.
 on:
   push:
     branches: [main]
@@ -168,6 +168,7 @@ jobs:
     name: Deploy Dokploy Test
     needs: [changes, backend-ci, frontend-ci, packages-ci, gateway-ingress-ci, infra-ci]
     if: |
+      vars.BOTCORD_TEST_CLUSTER != 'us-ouraca' &&
       always() &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&

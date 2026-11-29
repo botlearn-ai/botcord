@@ -12,6 +12,9 @@ on:
         required: false
         type: string
         default: ''
+      publish_mode:
+        type: string
+        default: normal
     outputs:
       image_tag:
         description: 'Immutable ECR candidate tag'
@@ -27,6 +30,7 @@ env:
 
 jobs:
   deploy:
+    if: vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca'
     name: Build & Push Candidate
     runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
     timeout-minutes: 20
@@ -61,6 +65,7 @@ jobs:
           echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
 
   rollout:
+    if: vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca'
     name: Verify, Migrate and Rollout
     needs: [deploy]
     runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
@@ -78,3 +83,14 @@ jobs:
           TARGET_ENV: ${{ inputs.env_name }}
           CANDIDATE_DIGEST: ${{ needs.deploy.outputs.image_digest }}
         run: python3 backend/scripts/deploy_backend.py --environment "$TARGET_ENV" --image "$ECR_REGISTRY/botlearn-ai/$PROJECT@$CANDIDATE_DIGEST"
+
+  ouraca:
+    if: vars.BOTCORD_PRODUCTION_CLUSTER == 'us-ouraca'
+    uses: ./.github/workflows/deploy-ouraca.yml
+    with:
+      component: backend
+      environment: prod
+      ref: ${{ inputs.ref }}
+      publish_mode: ${{ inputs.publish_mode == 'rollback' && 'rollback' || inputs.publish_mode == 'redeploy' && 'redeploy' || 'normal' }}
+      image: ''
+    secrets: inherit

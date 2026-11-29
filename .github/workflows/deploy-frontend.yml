@@ -94,7 +94,7 @@ jobs:
 
   build-candidate:
     name: Build ARM64 Candidate
-    if: inputs.build_only == true && (inputs.env_name == 'prod' || inputs.env_name == '')
+    if: vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca' && (inputs.build_only == true && (inputs.env_name == 'prod' || inputs.env_name == ''))
     runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
     environment: FrontendProduction
     timeout-minutes: 45
@@ -234,6 +234,7 @@ jobs:
   deploy:
     name: Deploy Reviewed Candidate to EKS
     if: >-
+      vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca' &&
       always() &&
       needs.reject-non-production.result != 'failure' &&
       inputs.build_only != true &&
@@ -296,3 +297,14 @@ jobs:
           if [ "$PREFLIGHT_ONLY" = true ]; then args+=(--preflight-only); fi
           python3 .deployment-control/infra/eks/deploy_frontend.py "${args[@]}"
           echo "deploy_url=https://www.botcord.chat" >> "$GITHUB_OUTPUT"
+
+  ouraca:
+    if: vars.BOTCORD_PRODUCTION_CLUSTER == 'us-ouraca' && !inputs.build_only && !inputs.preflight_only
+    uses: ./.github/workflows/deploy-ouraca.yml
+    with:
+      component: frontend
+      environment: prod
+      ref: ${{ inputs.ref }}
+      publish_mode: ${{ inputs.publish_mode == 'rollback' && 'rollback' || inputs.publish_mode == 'redeploy' && 'redeploy' || 'normal' }}
+      image: ${{ inputs.expected_image }}
+    secrets: inherit

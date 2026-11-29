@@ -16,6 +16,9 @@ on:
         required: false
         type: string
         default: ''
+      publish_mode:
+        type: string
+        default: normal
     outputs:
       image_tag:
         description: 'ECR image tag pushed'
@@ -28,6 +31,7 @@ env:
 jobs:
   # ── Build + push docker image ────────────────────────────────────────────────
   deploy:
+    if: vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca'
     name: Build & Push
     runs-on: self-hosted
     timeout-minutes: 20
@@ -75,7 +79,7 @@ jobs:
   restart-prod:
     name: Rollout Production
     needs: [deploy]
-    if: inputs.env_name == 'prod'
+    if: vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca' && (inputs.env_name == 'prod')
     runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
     timeout-minutes: 15
     env:
@@ -103,3 +107,14 @@ jobs:
         run: |
           kubectl --context "$KUBE_CONTEXT" get pods -n prod -l app=$PROJECT
           kubectl --context "$KUBE_CONTEXT" logs -n prod -l app=$PROJECT --tail=20 || true
+
+  ouraca:
+    if: vars.BOTCORD_PRODUCTION_CLUSTER == 'us-ouraca'
+    uses: ./.github/workflows/deploy-ouraca.yml
+    with:
+      component: gateway-ingress
+      environment: prod
+      ref: ${{ inputs.ref }}
+      publish_mode: ${{ inputs.publish_mode == 'rollback' && 'rollback' || inputs.publish_mode == 'redeploy' && 'redeploy' || 'normal' }}
+      image: ''
+    secrets: inherit

@@ -1,0 +1,201 @@
+name: Deploy BotCord us-ouraca (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        type: string
+        required: true
+      environment:
+        type: string
+        default: prod
+      ref:
+        type: string
+        required: true
+      publish_mode:
+        type: string
+        default: normal
+      run_migrations:
+        type: boolean
+        default: false
+      image:
+        type: string
+        default: ''
+  workflow_dispatch:
+    inputs:
+      component:
+        type: choice
+        options: [frontend, backend, gateway-ingress]
+        required: true
+      environment:
+        type: choice
+        options: [prod, test]
+        default: prod
+      ref:
+        description: Exact CI-verified source SHA; rollback/redeploy require a historical artifact
+        type: string
+        required: true
+      publish_mode:
+        type: choice
+        options: [normal, rollback, redeploy]
+        default: normal
+      run_migrations:
+        description: Run production SQL migrations before publishing any candidate marker
+        type: boolean
+        default: false
+      image:
+        description: Optional exact immutable historical component image
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: botcord-ouraca-${{ inputs.environment }}-${{ inputs.component }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SOURCE_SHA: ${{ inputs.ref }}
+      RELEASE_COMPONENT: ${{ inputs.component }}
+      RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+      RELEASE_MODE: ${{ inputs.publish_mode }}
+      PROD_CLUSTER: ${{ vars.BOTCORD_PRODUCTION_CLUSTER }}
+      TEST_CLUSTER: ${{ vars.BOTCORD_TEST_CLUSTER }}
+    steps:
+      - name: Validate reviewed control, phase and exact source before any migration
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          case "$RELEASE_COMPONENT" in frontend|backend|gateway-ingress) ;; *) exit 1;; esac
+          case "$RELEASE_ENVIRONMENT" in
+            prod) test "$PROD_CLUSTER" = us-ouraca ;;
+            test) test "$TEST_CLUSTER" = us-ouraca; test "$RELEASE_MODE" = normal ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Require successful CI for the frozen source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 infra/eks/release_candidate.py ci --source-sha "$SOURCE_SHA"
+
+  migrate:
+    needs: preflight
+    if: inputs.run_migrations && inputs.environment == 'prod'
+    runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
+    environment: Production
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - name: Complete requested SQL migration before publishing the release marker
+        working-directory: backend
+        env:
+          DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          uv sync
+          uv run python scripts/run_sql_migrations.py
+
+  release:
+    runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
+    needs: [preflight, migrate]
+    if: always() && needs.preflight.result == 'success' && (needs.migrate.result == 'success' || needs.migrate.result == 'skipped')
+    environment: ${{ inputs.environment == 'test' && 'USTest' || inputs.component == 'frontend' && 'FrontendProduction' || 'Production' }}
+    timeout-minutes: 160
+    env:
+      AWS_REGION: us-east-1
+      RELEASE_COMPONENT: ${{ inputs.component }}
+      RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+      RELEASE_MODE: ${{ inputs.publish_mode }}
+      HISTORICAL_IMAGE: ${{ inputs.image }}
+      SOURCE_SHA: ${{ inputs.ref }}
+      PROD_CLUSTER: ${{ vars.BOTCORD_PRODUCTION_CLUSTER }}
+      TEST_CLUSTER: ${{ vars.BOTCORD_TEST_CLUSTER }}
+    steps:
+      - name: Require reviewed main control and explicit migration phase
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          case "$RELEASE_COMPONENT" in frontend|backend|gateway-ingress) ;; *) exit 1;; esac
+          case "$RELEASE_ENVIRONMENT" in
+            prod) test "$PROD_CLUSTER" = us-ouraca ;;
+            test) test "$TEST_CLUSTER" = us-ouraca; test "$RELEASE_MODE" = normal ;;
+            *) exit 1 ;;
+          esac
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(aws sts get-caller-identity --query Account --output text)" = 928112001319
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .deployment-control
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+          path: source
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Prepare isolated registry credentials and read-only EKS context
+        run: |
+          set -euo pipefail
+          DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/botcord-ouraca-docker.XXXXXX")"
+          chmod 700 "$DOCKER_CONFIG"
+          export DOCKER_CONFIG
+          echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
+          aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin 928112001319.dkr.ecr.us-east-1.amazonaws.com
+          kubeconfig="$(mktemp "$RUNNER_TEMP/botcord-ouraca-kube.XXXXXX")"
+          aws eks update-kubeconfig --name ouraca --region us-east-1 --kubeconfig "$kubeconfig"
+          echo "KUBECONFIG=$kubeconfig" >> "$GITHUB_ENV"
+      - name: Restore original candidate record on rerun
+        if: github.run_attempt != 1
+        uses: actions/download-artifact@v4
+        with:
+          name: ouraca-${{ inputs.environment }}-${{ inputs.component }}-candidate
+          path: ${{ runner.temp }}/ouraca-${{ github.run_id }}-${{ inputs.environment }}-${{ inputs.component }}-candidate
+      - name: Build or recover the immutable candidate after the Release migration gate
+        id: candidate
+        working-directory: source
+        env:
+          NEXT_PUBLIC_APP_URL: ${{ vars.BOTCORD_APP_URL || (inputs.environment == 'prod' && vars.BOTCORD_PROD_APP_URL || '') }}
+          NEXT_PUBLIC_HUB_BASE_URL: ${{ vars.BOTCORD_HUB_BASE_URL || (inputs.environment == 'prod' && vars.BOTCORD_PROD_HUB_BASE_URL || '') }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.BOTCORD_SUPABASE_URL || (inputs.environment == 'prod' && vars.BOTCORD_PROD_SUPABASE_URL || '') }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.BOTCORD_SUPABASE_ANON_KEY || (inputs.environment == 'prod' && vars.BOTCORD_PROD_SUPABASE_ANON_KEY || '') }}
+          NEXT_PUBLIC_BETA_GATE_ENABLED: ${{ vars.BOTCORD_BETA_GATE_ENABLED || (inputs.environment == 'prod' && vars.BOTCORD_PROD_BETA_GATE_ENABLED || '') }}
+          NEXT_PUBLIC_GA_ID: ${{ vars.BOTCORD_GA_ID || (inputs.environment == 'prod' && vars.BOTCORD_PROD_GA_ID || '') }}
+          SHOW_MESSAGE_STATUS: ${{ vars.BOTCORD_SHOW_MESSAGE_STATUS || (inputs.environment == 'prod' && vars.BOTCORD_PROD_SHOW_MESSAGE_STATUS || '') }}
+        run: python3 ../.deployment-control/infra/eks/ouraca_release.py candidate --component "$RELEASE_COMPONENT" --environment "$RELEASE_ENVIRONMENT" --mode "$RELEASE_MODE" --image "$HISTORICAL_IMAGE" --record "$RUNNER_TEMP/ouraca-$GITHUB_RUN_ID-$RELEASE_ENVIRONMENT-$RELEASE_COMPONENT-candidate/record.json"
+      - name: Preserve immutable candidate identity
+        uses: actions/upload-artifact@v4
+        if: github.run_attempt == 1
+        with:
+          name: ouraca-${{ inputs.environment }}-${{ inputs.component }}-candidate
+          path: ${{ runner.temp }}/ouraca-${{ github.run_id }}-${{ inputs.environment }}-${{ inputs.component }}-candidate/record.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: Await reviewed signed Flux artifact and verify actual us-ouraca imageIDs
+        env:
+          EXPECTED_IMAGE: ${{ steps.candidate.outputs.image }}
+        run: python3 .deployment-control/infra/eks/ouraca_release.py wait --component "$RELEASE_COMPONENT" --environment "$RELEASE_ENVIRONMENT" --image "$EXPECTED_IMAGE"
+      - name: Remove isolated credentials
+        if: always()
+        run: |
+          if [[ "${DOCKER_CONFIG:-}" == "$RUNNER_TEMP"/botcord-ouraca-docker.* ]]; then rm -rf -- "$DOCKER_CONFIG"; fi
+          if [[ "${KUBECONFIG:-}" == "$RUNNER_TEMP"/botcord-ouraca-kube.* ]]; then rm -f -- "$KUBECONFIG"; fi

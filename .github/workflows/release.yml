@@ -101,7 +101,7 @@ jobs:
   frontend-candidate:
     name: Prepare Frontend Candidate
     needs: [prepare]
-    if: inputs.targets == 'both' || inputs.targets == 'all' || inputs.targets == 'frontend'
+    if: vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca' && (inputs.targets == 'both' || inputs.targets == 'all' || inputs.targets == 'frontend')
     uses: ./.github/workflows/deploy-frontend.yml
     with:
       env_name: prod
@@ -115,7 +115,7 @@ jobs:
   frontend-ready:
     name: Review, Sync and Preflight Frontend
     needs: [prepare, frontend-candidate]
-    if: inputs.targets == 'both' || inputs.targets == 'all' || inputs.targets == 'frontend'
+    if: vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca' && (inputs.targets == 'both' || inputs.targets == 'all' || inputs.targets == 'frontend')
     uses: ./.github/workflows/deploy-frontend.yml
     with:
       env_name: prod
@@ -136,11 +136,13 @@ jobs:
         env:
           PREPARE: ${{ needs.prepare.result }}
           TARGETS: ${{ inputs.targets }}
+          PRODUCTION_CLUSTER: ${{ vars.BOTCORD_PRODUCTION_CLUSTER }}
           CANDIDATE: ${{ needs.frontend-candidate.result }}
           FRONTEND: ${{ needs.frontend-ready.result }}
         run: |
           set -euo pipefail
           test "$PREPARE" = success
+          if [ "$PRODUCTION_CLUSTER" = us-ouraca ]; then exit 0; fi
           case "$TARGETS" in
             frontend|both|all) test "$CANDIDATE" = success; test "$FRONTEND" = success ;;
             backend|gateway-ingress) test "$CANDIDATE" = skipped; test "$FRONTEND" = skipped ;;
@@ -188,6 +190,7 @@ jobs:
     uses: ./.github/workflows/deploy-backend.yml
     with:
       env_name: prod
+      publish_mode: ${{ needs.prepare.outputs.publish_mode }}
       ref: ${{ needs.prepare.outputs.source_sha }}
     secrets: inherit
 
@@ -204,8 +207,9 @@ jobs:
     uses: ./.github/workflows/deploy-frontend.yml
     with:
       env_name: prod
+      publish_mode: ${{ needs.prepare.outputs.publish_mode }}
       ref: ${{ needs.prepare.outputs.source_sha }}
-      expected_image: ${{ format('928112001319.dkr.ecr.us-east-1.amazonaws.com/botlearn-ai/botcord-frontend@{0}', needs.frontend-candidate.outputs.digest) }}
+      expected_image: ${{ vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca' && format('928112001319.dkr.ecr.us-east-1.amazonaws.com/botlearn-ai/botcord-frontend@{0}', needs.frontend-candidate.outputs.digest) || inputs.frontend_image }}
     secrets: inherit
 
   # ── Deploy gateway-ingress prod ─────────────────────────────────────────────
@@ -221,6 +225,7 @@ jobs:
     uses: ./.github/workflows/deploy-gateway-ingress.yml
     with:
       env_name: prod
+      publish_mode: ${{ needs.prepare.outputs.publish_mode }}
       ref: ${{ needs.prepare.outputs.source_sha }}
     secrets: inherit
 
