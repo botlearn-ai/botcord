@@ -2,6 +2,12 @@ name: Bind US Test runtime parameters
 
 on:
   workflow_dispatch:
+    inputs:
+      add_missing_control_key:
+        description: One-time add of the missing US Test Hub control key; refuses all other changes
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
@@ -37,6 +43,7 @@ jobs:
           unset-current-credentials: true
       - name: Bind approved Preview database to US Test only
         env:
+          BOTCORD_US_TEST_ADD_MISSING_CONTROL_KEY: ${{ inputs.add_missing_control_key }}
           PREVIEW_DATABASE_URL: ${{ secrets.PREVIEW_DATABASE_URL }}
           BOTCORD_US_TEST_RUNTIME_JSON: ${{ secrets.BOTCORD_US_TEST_RUNTIME_JSON }}
           BOTCORD_APP_URL: ${{ vars.BOTCORD_APP_URL }}
