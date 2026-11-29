@@ -95,3 +95,37 @@ and checks the STS assumed-role ARN before publication. That role requires read-
 ECR build/push/read permissions in the fixed US account. Runtime secrets remain
 in environment SSM/External Secrets and are not read by these verification
 steps. No extra cross-repository credential is required.
+
+## Disposable business acceptance
+
+`backend/scripts/us_ouraca_acceptance.py` takes private JSON on stdin only and
+runs with the existing backend environment plus installed frontend dependencies.
+Required keys: `environment` (`test` or `prod`), `supabase_url`, `anon`, `service`,
+`database_url`, `web`, `hub`, `frontend_root`, and
+`execute_disposable_fixture=true`. Targets are fixed to the registered US
+Supabase project and public URLs. Production additionally requires
+`production_traffic_restored=true`; set this only after the cutover owner has
+explicitly restored BotCord production traffic. Do not pass private input as
+command arguments, persist it, or print it.
+
+The fixture creates a confirmed temporary Auth identity without sending email,
+checks password login and SSR cookies through the real frontend BFF, and
+connects one local in-memory daemon through the ordinary install-ticket API.
+It provisions two temporary agents without executing any runtime or supplier
+call, joins only these agents to a private invite-only room, then checks a
+signed Hub message, authenticated WebSocket inbox notification and inbox read.
+Finally it deletes only rows proved to belong to this invocation and verifies
+Auth absence. Room cleanup requires the exact captured creation response ID,
+owner, invocation marker, private/invite-only properties and exact member set;
+unrecorded rooms are preserved by failing closed. Personal space cleanup accepts
+only the temporary identity’s single owner role, rejecting any extra binding.
+Cleanup rejects external participants, unexpected owned agents or
+financial balances; unknown foreign-key dependencies roll the transaction back
+and leave the exact fixture marker/Auth ID for controlled recovery. It never
+uses an existing user's agent, daemon, room or gateway connection.
+
+Independently verify the existing gateway connection/credential pairing and
+permissions from the storage cutover owner's private baseline; report counts
+and comparison booleans only. Check formal-domain static assets and CloudFront
+cache policy/response headers separately. Password/session/BFF checks do not
+prove a third-party Google or email PKCE callback.
