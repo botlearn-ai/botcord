@@ -24,10 +24,15 @@ New migrations start fresh from `001_*.sql`.
 - CI: `.github/workflows/db-migrate.yml` (manual dispatch, preview or
   production) runs the same script.
 - Exception: migration 018 is refused by this generic runner. The US backend
-  deploy workflow coordinates stopping old writers, applying 018 and its ledger
+  legacy deployment coordinator supports stopping old writers, applying 018 and its ledger
   atomically, backfilling, validating, and restarting. Use `run_migrations=false`
   for the PR preview and backend release entry points; their backend deployment
   gate handles 018 automatically using the running Hub's database configuration.
+  The explicitly enabled us-ouraca GitOps path instead runs a read-only schema/
+  capture preflight before every backend candidate, including releases with
+  `run_migrations=false`. Missing 018 or drift blocks marker publication and
+  requires the controlled maintenance executor before retrying. That release
+  path never stops writers, applies 018 or repairs capture itself.
 - Write idempotent SQL (`IF NOT EXISTS` / `IF EXISTS`) — the runner
   records success per file, but reruns after partial failure execute
   the whole file again.

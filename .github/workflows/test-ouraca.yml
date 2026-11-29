@@ -27,3 +27,5 @@ jobs:
       component: ${{ matrix.component }}
       environment: test
       ref: ${{ github.event.workflow_run.head_sha }}
+    secrets:
+      PREVIEW_DATABASE_URL: ${{ matrix.component == 'backend' && secrets.PREVIEW_DATABASE_URL || '' }}

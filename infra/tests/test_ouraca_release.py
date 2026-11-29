@@ -123,6 +123,23 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('/www/devops', content)
         self.assertNotIn('DEVOPS_READ_TOKEN', content)
 
+    def test_backend_schema_capture_gate_cannot_be_skipped_with_optional_migrations(self):
+        content = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
+        gate = content.split('  backend-readonly-preflight:\n')[1].split('  release:\n')[0]
+        self.assertNotIn('inputs.run_migrations', gate)
+        self.assertIn("needs.migrate.result == 'skipped'", gate)
+        self.assertIn("inputs.component == 'backend'", gate)
+        self.assertIn("'Production' || 'USTest'", gate)
+        self.assertIn('readonly-preflight --source-root "$GITHUB_WORKSPACE/source/backend"', gate)
+        self.assertIn('ref: ${{ github.workflow_sha }}', gate)
+        self.assertIn('ref: ${{ inputs.ref }}', gate)
+        release_job = content.split('  release:\n')[1]
+        self.assertIn('needs: [preflight, migrate, backend-readonly-preflight]', release_job)
+        self.assertIn("needs.backend-readonly-preflight.result == 'success'", release_job)
+        self.assertIn("inputs.component != 'backend'", release_job)
+        self.assertNotIn('secrets: inherit', content)
+        self.assertNotIn('kubectl exec', content)
+
     def test_main_test_waits_for_successful_ci_in_separate_workflow(self):
         content = (ROOT / '.github/workflows/test-ouraca.yml').read_text()
         self.assertIn('workflow_run:', content)

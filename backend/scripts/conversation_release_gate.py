@@ -17,6 +17,7 @@ import sys
 
 ROOT = Path("/app") if Path("/app/hub").is_dir() else Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+TRUSTED_ROOT = ROOT
 
 MIGRATION = "018_incremental_conversation_projection.sql"
 BASELINE = "017_conversation_directory.sql"
@@ -27,13 +28,15 @@ class GateError(RuntimeError):
     """A static, safe-to-log operator diagnostic."""
 
 
-def connect():
+def connect(*, readonly=False):
     import psycopg2
     from psycopg2 import sql
 
     dsn = os.environ["DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
     conn = psycopg2.connect(dsn, connect_timeout=15, application_name="botcord-conversation-release")
     conn.autocommit = True
+    if readonly:
+        conn.set_session(readonly=True, autocommit=True)
     with conn.cursor() as cur:
         cur.execute("SET statement_timeout = '60s'")
         cur.execute("SET lock_timeout = '5s'")
@@ -54,7 +57,7 @@ def epoch_hashes(cur):
             hashlib.sha256(epoch.encode()).hexdigest() for user_id, epoch in cur.fetchall()}
 
 
-def preflight(conn, schema):
+def preflight(conn, schema, *, readonly=False):
     with conn.cursor() as cur:
         cur.execute("SELECT version FROM _botcord_schema_migrations")
         versions = {r[0] for r in cur.fetchall()}
@@ -68,7 +71,10 @@ def preflight(conn, schema):
     needs_migration = MIGRATION not in versions
     if not needs_migration:
         try:
-            validate_capture(schema)
+            if readonly:
+                validate_capture(schema, readonly=True)
+            else:
+                validate_capture(schema)
         except RuntimeError:
             needs_migration = True
     return {"schema": schema, "personal_rooms": rooms, "needs_migration": needs_migration,
@@ -83,7 +89,7 @@ def capture_validator(capture):
     # Importing this standalone module does not install or replace any capture.
     path = Path("/release-capture-validator.py")
     if not path.exists():
-        path = ROOT / "hub/services/conversation_capture.py"
+        path = TRUSTED_ROOT / "hub/services/conversation_capture.py"
     spec = importlib.util.spec_from_file_location("release_capture_validator", path)
     validator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(validator)
@@ -96,13 +102,15 @@ def capture_validator(capture):
     return validator._validate_postgres_capture
 
 
-def validate_capture(schema):
+def validate_capture(schema, *, readonly=False):
     from sqlalchemy import create_engine
     from hub.services import conversation_capture
     validate = capture_validator(conversation_capture)
     engine = create_engine(os.environ["DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://", 1))
     try:
         with engine.begin() as connection:
+            if readonly:
+                connection.exec_driver_sql("SET TRANSACTION READ ONLY")
             if os.environ.get("DATABASE_SCHEMA"):
                 quote = connection.dialect.identifier_preparer.quote_identifier
                 connection.exec_driver_sql(f"SET LOCAL search_path TO {quote(schema)}, public")
@@ -232,21 +240,38 @@ def verify(conn, state_path):
 
 
 def main():
+    global ROOT
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("preflight", "validate", "snapshot", "apply", "restore", "backfill-old"))
+    parser.add_argument("mode", choices=("readonly-preflight", "preflight", "validate", "snapshot", "apply", "restore", "backfill-old"))
     parser.add_argument("--state", default="/release-state/capture.json")
+    parser.add_argument("--source-root", type=Path)
     args = parser.parse_args()
+    readonly = args.mode == "readonly-preflight"
+    if args.source_root:
+        if not readonly:
+            parser.error("--source-root is only supported by readonly-preflight")
+        ROOT = args.source_root.resolve()
+        if not (ROOT / "hub/services/conversation_capture.py").is_file():
+            raise GateError("Frozen backend source is missing its capture contract")
+        sys.path.insert(0, str(ROOT))
     runtime = json.load(sys.stdin)
-    if not runtime.get("DATABASE_URL") or not runtime.get("BOTCORD_HUB_CONTROL_PRIVATE_KEY"):
-        raise GateError("Runtime database and signing configuration are required")
-    os.environ.update({k: v for k, v in runtime.items() if k in RUNTIME_KEYS and v})
+    if not runtime.get("DATABASE_URL") or (not readonly and not runtime.get("BOTCORD_HUB_CONTROL_PRIVATE_KEY")):
+        raise GateError("Database configuration is required" if readonly else "Runtime database and signing configuration are required")
+    allowed_keys = {"DATABASE_URL", "DATABASE_SCHEMA"} if readonly else RUNTIME_KEYS
+    os.environ.update({k: v for k, v in runtime.items() if k in allowed_keys and v})
     if args.mode == "backfill-old":
         asyncio.run(backfill())
         return
-    conn, schema = connect()
+    conn, schema = connect(readonly=True) if readonly else connect()
     path = Path(args.state)
     try:
-        if args.mode == "preflight":
+        if readonly:
+            result = preflight(conn, schema, readonly=True)
+            if result["needs_migration"] or result["needs_017"]:
+                raise GateError("Backend release blocked: migration 018 or conversation capture repair is required. "
+                                "Use the controlled maintenance executor before retrying; ordinary SQL migrations "
+                                "and the us-ouraca release never apply 018 or repair capture. No candidate marker published.")
+        elif args.mode == "preflight":
             result = preflight(conn, schema)
         elif args.mode == "validate":
             validate_capture(schema)

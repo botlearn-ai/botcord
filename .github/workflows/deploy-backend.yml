@@ -93,3 +93,5 @@ jobs:
       ref: ${{ inputs.ref }}
       publish_mode: ${{ inputs.publish_mode == 'rollback' && 'rollback' || inputs.publish_mode == 'redeploy' && 'redeploy' || 'normal' }}
       image: ''
+    secrets:
+      PRODUCTION_DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}

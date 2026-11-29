@@ -15,7 +15,19 @@ Run **Release** from `main`, selecting the existing source and `targets`.
 Preparation freezes the exact source/version and requires successful source CI.
 On us-ouraca, the common preflight skips the legacy frontend review/sync gate;
 optional SQL migrations run in `Production` before any component candidate is
-published. Then each selected component builds an ARM64, source/run-labelled
+published. Backend additionally requires the independent
+`backend-readonly-preflight` job even when `run_migrations=false`: the trusted
+fixed gate reads the frozen source's expected capture definition, checks the
+018 migration ledger and validates capture/RLS with explicitly read-only
+PostgreSQL sessions. Missing 018, stale capture or a newer schema blocks the
+candidate before any marker exists and directs the operator to the controlled
+maintenance executor. The GitOps path never stops writers, applies 018 or
+repairs capture. Prod uses `Production` / `PRODUCTION_DATABASE_URL`; Test uses
+`USTest` / the existing repository `PREVIEW_DATABASE_URL`, with explicit secret
+mapping and no cross-environment fallback. `BOTCORD_DATABASE_SCHEMA` defaults
+to `public` and must match runtime configuration.
+
+Then each selected component builds an ARM64, source/run-labelled
 immutable artifact. Hotfix builds use the same normal candidate path.
 
 Each component publishes `ouraca-release-<source SHA>-<run ID>` only after its
