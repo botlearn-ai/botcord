@@ -219,6 +219,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('ouraca_release.py" wait', build)
         self.assertIn('candidate_digest: ${{ steps.candidate.outputs.digest }}', build)
         self.assertIn('needs: release', verify)
+        self.assertIn("if: always() && needs.release.result == 'success'", verify)
         self.assertIn('runs-on: ubuntu-latest', verify)
         self.assertIn('ref: ${{ github.workflow_sha }}', verify)
         self.assertIn('role/botcord-github-ouraca-release', verify)
