@@ -242,19 +242,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("sha256sum --check", script)
         self.assertIn(".github/workflows/release.yml", script)
 
-    def test_build_reuse_does_not_deploy_and_controls_are_trusted(self):
-        text = (ROOT / ".github/workflows/deploy-frontend.yml").read_text()
-        self.assertIn("inputs.build_only != true", text)
-        self.assertIn("release_candidate.py resolve", text)
-        self.assertIn("release_candidate.py publish", text)
-        self.assertIn("release_candidate.py wait", text)
-        self.assertIn('args+=(--expected-image "$EXPECTED_IMAGE")', text)
-        self.assertIn('args+=(--preflight-only)', text)
-        self.assertGreaterEqual(text.count("ref: ${{ github.workflow_sha }}"), 2)
-        self.assertIn("com.botcord.release.run-id=${{ github.run_id }}", text)
-        self.assertNotIn("git pull", text)
-        self.assertNotIn("git reset", text)
-        self.assertNotIn("VERCEL_TOKEN", text)
+    def test_retired_frontend_entries_fail_without_accessing_old_host(self):
+        for name in ("deploy-frontend.yml", "prepare-frontend-production.yml"):
+            text = (ROOT / ".github/workflows" / name).read_text()
+            self.assertIn("runs-on: ubuntu-latest", text)
+            self.assertIn("Reject retired production entry", text)
+            self.assertIn("exit 1", text)
+            self.assertNotIn("self-hosted", text)
+            self.assertNotIn("aws ", text)
+            self.assertNotIn("VERCEL_TOKEN", text)
+            self.assertNotIn("uses: actions/checkout", text)
 
 
 if __name__ == "__main__":
