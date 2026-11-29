@@ -26,6 +26,11 @@ on:
 
 # The old US direct deployment is permanently retired. Keep this callable
 # contract for Release; missing phase configuration must fail before publishing.
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
 jobs:
   validate-production:
     runs-on: ubuntu-latest

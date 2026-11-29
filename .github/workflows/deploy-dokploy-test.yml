@@ -27,6 +27,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 concurrency:
   group: botcord-dokploy-test
@@ -41,11 +42,18 @@ env:
 jobs:
   deploy:
     name: Build and Deploy Test
-    runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
+    runs-on: ubuntu-24.04-arm
+    environment: DokployTest
     timeout-minutes: 120
     outputs:
       source_sha: ${{ steps.source.outputs.source_sha }}
     steps:
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: arn:aws:iam::928112001319:role/botcord-github-dokploy-test
+          aws-region: us-east-1
+          allowed-account-ids: '928112001319'
+          role-duration-seconds: 10800
       - name: Checkout requested source
         uses: actions/checkout@v6
         with:
@@ -87,11 +95,6 @@ jobs:
           set -euo pipefail
           aws ecr get-login-password --region "$AWS_REGION" \
             | docker login --username AWS --password-stdin "$ECR_REGISTRY"
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

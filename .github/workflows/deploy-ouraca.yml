@@ -96,7 +96,7 @@ jobs:
   migrate:
     needs: preflight
     if: inputs.run_migrations && inputs.environment == 'prod'
-    runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
+    runs-on: ubuntu-latest
     environment: Production
     timeout-minutes: 15
     steps:
@@ -122,7 +122,7 @@ jobs:
       always() && inputs.component == 'backend' &&
       needs.preflight.result == 'success' &&
       (needs.migrate.result == 'success' || needs.migrate.result == 'skipped')
-    runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
+    runs-on: ubuntu-latest
     environment: ${{ inputs.environment == 'prod' && 'Production' || 'USTest' }}
     timeout-minutes: 15
     steps:
@@ -183,7 +183,11 @@ jobs:
           if [[ "${BOTCORD_RELEASE_CONTROL_ROOT:-}" == "$RUNNER_TEMP"/botcord-ouraca-control.* ]]; then rm -rf -- "$BOTCORD_RELEASE_CONTROL_ROOT"; fi
 
   release:
-    runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    runs-on: ubuntu-24.04-arm
     needs: [preflight, migrate, backend-readonly-preflight]
     if: >-
       always() &&
@@ -201,6 +205,15 @@ jobs:
       PROD_CLUSTER: ${{ vars.BOTCORD_PRODUCTION_CLUSTER }}
       TEST_CLUSTER: ${{ vars.BOTCORD_TEST_CLUSTER }}
     steps:
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: arn:aws:iam::928112001319:role/botcord-github-ouraca-release
+          aws-region: us-east-1
+          allowed-account-ids: '928112001319'
+          role-duration-seconds: 10800
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: v1.36.0
       - name: Require reviewed main control and explicit migration phase
         run: |
           set -euo pipefail
@@ -215,7 +228,7 @@ jobs:
           test "$(aws sts get-caller-identity --query Account --output text)" = 928112001319
           caller_arn="$(aws sts get-caller-identity --query Arn --output text)"
           case "$caller_arn" in
-            arn:aws:sts::928112001319:assumed-role/AmazonEC2DevOpsRole/*) ;;
+            arn:aws:sts::928112001319:assumed-role/botcord-github-ouraca-release/*) ;;
             *) echo "Unexpected US runner role; refusing candidate publication and EKS verification" >&2; exit 1 ;;
           esac
       - uses: actions/checkout@v6

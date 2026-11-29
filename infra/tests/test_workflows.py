@@ -14,6 +14,57 @@ def workflow(name: str) -> str:
 
 
 class TestDokployWorkflowContracts(unittest.TestCase):
+    def test_all_workflows_retire_the_persistent_ec2_runner(self):
+        for path in WORKFLOWS.glob('*.yml'):
+            content = path.read_text()
+            for label in ('self-hosted', 'deploy-host', 'botlearn-runner-us'):
+                self.assertNotIn(label, content, str(path))
+
+    def test_database_jobs_remain_approved_and_do_not_gain_cloud_permissions(self):
+        for name in ('db-migrate.yml', 'release.yml', 'deploy-ouraca.yml'):
+            content = workflow(name)
+            self.assertIn('environment: Production', content)
+            self.assertIn('secrets.PRODUCTION_DATABASE_URL', content)
+            self.assertIn('runs-on: ubuntu-latest', content)
+        migration = workflow('db-migrate.yml')
+        self.assertNotIn('id-token: write', migration)
+        self.assertIn('"${{ inputs.confirm_prod }}" != "yes"', migration)
+        self.assertIn("needs.prod-gate.result == 'success'", migration)
+        content = workflow('deploy-ouraca.yml')
+        gate = content.split('  backend-readonly-preflight:\n')[1].split('  release:\n')[0]
+        self.assertIn('runs-on: ubuntu-latest', gate)
+        self.assertNotIn('configure-aws-credentials', gate)
+        self.assertIn('readonly-preflight', gate)
+
+    def test_release_cloud_identity_is_ephemeral_and_dokploy_has_separate_scope(self):
+        ouraca = workflow('deploy-ouraca.yml').split('  release:\n')[1]
+        self.assertIn('runs-on: ubuntu-24.04-arm', ouraca)
+        self.assertIn('id-token: write', ouraca)
+        self.assertIn('aws-actions/configure-aws-credentials@v5', ouraca)
+        self.assertIn('role/botcord-github-ouraca-release', ouraca)
+        self.assertIn("allowed-account-ids: '928112001319'", ouraca)
+        dokploy = workflow('deploy-dokploy-test.yml')
+        self.assertIn('runs-on: ubuntu-24.04-arm', dokploy)
+        self.assertIn('environment: DokployTest', dokploy)
+        self.assertIn('role/botcord-github-dokploy-test', dokploy)
+        self.assertNotIn('botcord-github-ouraca-release', dokploy)
+        self.assertNotIn('kubectl', dokploy)
+        for name in ('release.yml', 'test-ouraca.yml', 'deploy-backend.yml',
+                     'deploy-frontend.yml', 'deploy-gateway-ingress.yml',
+                     'ci.yml', 'deploy-pr-backend-preview.yml'):
+            self.assertIn('id-token: write', workflow(name), name)
+
+    def test_hosted_database_verification_is_opt_in_and_readonly(self):
+        content = workflow('infra-check.yml')
+        job = content.split('  hosted-test-database:\n')[1]
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.verify_hosted_database", job)
+        self.assertIn('environment: USTest', job)
+        self.assertIn('runs-on: ubuntu-latest', job)
+        self.assertIn('readonly-preflight', job)
+        self.assertNotIn('run_sql_migrations', job)
+        self.assertNotIn('PRODUCTION_DATABASE_URL', job)
+        self.assertNotIn('configure-aws-credentials', job)
+
     def test_vercel_configuration_remains_and_legacy_production_entry_is_retired(self):
         config = json.loads((ROOT / "frontend" / "vercel.json").read_text())
         self.assertEqual(config["framework"], "nextjs")

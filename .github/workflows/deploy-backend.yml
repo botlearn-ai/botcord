@@ -20,6 +20,11 @@ on:
         description: 'Immutable ECR candidate tag'
         value: ${{ jobs.validate-production.outputs.image_tag }}
 
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
 concurrency:
   group: botcord-backend-${{ inputs.env_name }}
   cancel-in-progress: false

@@ -69,6 +69,7 @@ on:
         default: true
 
 permissions:
+  id-token: write
   contents: read
 
 concurrency:

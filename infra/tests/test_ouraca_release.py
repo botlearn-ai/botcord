@@ -228,7 +228,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('org.opencontainers.image.revision', content)
         self.assertIn('kustomize.toolkit.fluxcd.io/name', content)
         workflow = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
-        self.assertIn('arn:aws:sts::928112001319:assumed-role/AmazonEC2DevOpsRole/*', workflow)
+        self.assertIn('arn:aws:sts::928112001319:assumed-role/botcord-github-ouraca-release/*', workflow)
         self.assertNotIn('rollout restart', content)
         self.assertIn('botcord-ouraca-release-pr.yml', content)
         self.assertNotIn('botcord-frontend-release-pr.yml', content)
