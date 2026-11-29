@@ -13,6 +13,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 ACCOUNT = '928112001319'
 REGION = 'us-east-1'
 TEST_REF = 'fzchrymqyrzolvkfwgds'
+CONTROL_KEY = 'BOTCORD_HUB_CONTROL_PRIVATE_KEY'
 SERVICES = ('botcord-frontend', 'botcord-backend', 'botcord-gateway-ingress')
 SENSITIVE = ('SECRET', 'PASSWORD', 'PRIVATE_KEY', 'DATABASE_URL', 'SUPABASE_DB_URL', 'SERVICE_ROLE', 'API_KEY', 'REDIS_URL', 'TOKEN')
 
@@ -47,10 +48,12 @@ def validate_supabase_key(value, role):
 def prepare(environment):
     database = preview_database(required(environment, 'PREVIEW_DATABASE_URL'))
     runtime = json.loads(required(environment, 'BOTCORD_US_TEST_RUNTIME_JSON'))
-    if set(runtime) != {'SUPABASE_SERVICE_ROLE_KEY', 'JWT_SECRET', 'INTERNAL_API_SECRET', 'CLOUD_GATEWAY_INGRESS_SECRET'}:
+    if set(runtime) != {'SUPABASE_SERVICE_ROLE_KEY', 'JWT_SECRET', 'INTERNAL_API_SECRET', 'CLOUD_GATEWAY_INGRESS_SECRET', CONTROL_KEY}:
         raise ValueError('US Test runtime input has unregistered fields')
     if not all(isinstance(value, str) and value.strip() for value in runtime.values()):
         raise ValueError('US Test runtime inputs must be nonempty strings')
+    if len(base64.b64decode(runtime[CONTROL_KEY], validate=True)) != 32:
+        raise ValueError('US Test Hub control key must be a base64 32-byte Ed25519 seed')
     public = {name: required(environment, name) for name in ('BOTCORD_APP_URL', 'BOTCORD_HUB_BASE_URL', 'BOTCORD_SUPABASE_URL', 'BOTCORD_SUPABASE_ANON_KEY')}
     validate_supabase_key(runtime['SUPABASE_SERVICE_ROLE_KEY'], 'service_role')
     validate_supabase_key(public['BOTCORD_SUPABASE_ANON_KEY'], 'anon')
@@ -106,18 +109,30 @@ def prepare(environment):
     return result
 
 
-def reconcile(sts, ssm, values):
+def reconcile(sts, ssm, values, *, add_missing_control_key=False):
     if sts.get_caller_identity()['Account'] != ACCOUNT or ssm.meta.region_name != REGION:
         raise ValueError('Unexpected AWS account or SSM region')
     response = ssm.get_parameters(Names=list(values), WithDecryption=True)
     existing = {item['Name']: item for item in response['Parameters']}
-    # Check all conflicts before performing any write; never silently rotate credentials.
+    # Check every conflict before any write. One explicit repair may add only
+    # the missing mandatory Hub control seed to the first bound Test parameter.
+    repair = set()
     for name, item in existing.items():
-        if item['Type'] != 'SecureString' or json.loads(item['Value']) != values[name]:
-            raise ValueError('Existing US Test parameter conflicts with approved input')
+        old = json.loads(item['Value'])
+        if item['Type'] != 'SecureString':
+            raise ValueError('Existing US Test parameter is not a SecureString')
+        if old != values[name]:
+            additive_control = (add_missing_control_key
+                                and name == '/botcord/test/botcord-backend/secrets'
+                                and CONTROL_KEY not in old
+                                and CONTROL_KEY in values[name]
+                                and old == {key: value for key, value in values[name].items() if key != CONTROL_KEY})
+            if not additive_control:
+                raise ValueError('Existing US Test parameter conflicts with approved input')
+            repair.add(name)
     for name, fields in values.items():
-        if name not in existing:
-            ssm.put_parameter(Name=name, Type='SecureString', Value=json.dumps(fields), Overwrite=False)
+        if name not in existing or name in repair:
+            ssm.put_parameter(Name=name, Type='SecureString', Value=json.dumps(fields), Overwrite=name in repair)
     verified = ssm.get_parameters(Names=list(values), WithDecryption=True)
     actual = {item['Name']: json.loads(item['Value']) for item in verified['Parameters'] if item['Type'] == 'SecureString'}
     if actual != values:
@@ -130,7 +145,8 @@ def main():
             raise ValueError('Only reviewed application main may bind US Test')
         import boto3
         session = boto3.Session(region_name=REGION)
-        reconcile(session.client('sts'), session.client('ssm'), prepare(os.environ))
+        reconcile(session.client('sts'), session.client('ssm'), prepare(os.environ),
+                  add_missing_control_key=os.environ.get('BOTCORD_US_TEST_ADD_MISSING_CONTROL_KEY') == 'true')
         print('US Test: six parameters synchronized and verified; no values printed')
     except Exception:
         # Credentials can occur in SDK or URL parsing exceptions; do not print them.

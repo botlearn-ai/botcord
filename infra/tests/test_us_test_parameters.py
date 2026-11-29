@@ -18,7 +18,7 @@ def key(role, ref=MODULE.TEST_REF):
 
 def environment():
     return {'PREVIEW_DATABASE_URL': 'postgresql://postgres.fixture:fixture@db.' + MODULE.TEST_REF + '.supabase.co:5432/postgres',
-            'BOTCORD_US_TEST_RUNTIME_JSON': json.dumps({'SUPABASE_SERVICE_ROLE_KEY': key('service_role'), 'JWT_SECRET': 'fixture-jwt', 'INTERNAL_API_SECRET': 'fixture-internal', 'CLOUD_GATEWAY_INGRESS_SECRET': 'fixture-gateway'}),
+            'BOTCORD_US_TEST_RUNTIME_JSON': json.dumps({'SUPABASE_SERVICE_ROLE_KEY': key('service_role'), 'JWT_SECRET': 'fixture-jwt', 'INTERNAL_API_SECRET': 'fixture-internal', 'CLOUD_GATEWAY_INGRESS_SECRET': 'fixture-gateway', 'BOTCORD_HUB_CONTROL_PRIVATE_KEY': base64.b64encode(b'x' * 32).decode()}),
             'BOTCORD_APP_URL': 'https://fixture-web.cloudfront.net',
             'BOTCORD_HUB_BASE_URL': 'https://fixture-api.cloudfront.net',
             'BOTCORD_SUPABASE_URL': 'https://' + MODULE.TEST_REF + '.supabase.co',
@@ -78,6 +78,34 @@ class TestUSParameters(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'conflicts'):
             MODULE.reconcile(sts, ssm, changed)
         self.assertEqual(len(writes), 6)
+
+    def test_explicit_control_key_repair_cannot_change_existing_credentials(self):
+        prepared = MODULE.prepare(environment())
+        name = '/botcord/test/botcord-backend/secrets'
+        old = dict(prepared[name])
+        old.pop(MODULE.CONTROL_KEY)
+        state = {path: {'Name': path, 'Type': 'SecureString', 'Value': json.dumps(old if path == name else fields)} for path, fields in prepared.items()}
+        writes = []
+        class SSM:
+            meta = SimpleNamespace(region_name='us-east-1')
+            def get_parameters(self, **kwargs):
+                return {'Parameters': list(state.values())}
+            def put_parameter(self, **kwargs):
+                writes.append(kwargs)
+                state[kwargs['Name']] = kwargs
+        sts = SimpleNamespace(get_caller_identity=lambda: {'Account': MODULE.ACCOUNT})
+        with self.assertRaisesRegex(ValueError, 'conflicts'):
+            MODULE.reconcile(sts, SSM(), prepared)
+        self.assertEqual(writes, [])
+        MODULE.reconcile(sts, SSM(), prepared, add_missing_control_key=True)
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0]['Name'], name)
+        self.assertTrue(writes[0]['Overwrite'])
+        MODULE.reconcile(sts, SSM(), prepared)
+        prepared[name]['JWT_SECRET'] = 'must-not-rotate'
+        with self.assertRaisesRegex(ValueError, 'conflicts'):
+            MODULE.reconcile(sts, SSM(), prepared, add_missing_control_key=True)
+        self.assertEqual(len(writes), 1)
 
     def test_account_or_region_mismatch_does_not_read_or_write(self):
         class SSM:
