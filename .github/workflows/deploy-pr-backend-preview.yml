@@ -25,7 +25,7 @@ permissions:
 jobs:
   prepare:
     name: Resolve PR
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       pr_number: ${{ steps.pr.outputs.pr_number }}
@@ -99,7 +99,7 @@ jobs:
     name: Backend Tests
     needs: [prepare]
     if: inputs.run_tests == true
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:
       run:
@@ -134,7 +134,7 @@ jobs:
     name: Comment on PR
     needs: [prepare, backend-tests, deploy-test]
     if: always() && needs.prepare.result == 'success'
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -207,7 +207,7 @@ jobs:
     name: Notify Feishu
     needs: [prepare, backend-tests, deploy-test]
     if: always() && needs.prepare.result == 'success'
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
