@@ -126,6 +126,18 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('/www/devops', content)
         self.assertNotIn('DEVOPS_READ_TOKEN', content)
 
+    def test_isolated_docker_config_precedes_native_arm_builder(self):
+        workflow = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
+        release_job = workflow.split('  release:\n', 1)[1]
+        self.assertLess(release_job.index('echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"'),
+                        release_job.index('uses: docker/setup-buildx-action'))
+        self.assertIn('case "$(uname -m)" in aarch64|arm64)', release_job)
+        self.assertIn("docker version --format '{{.Server.Arch}}'", release_job)
+        self.assertIn('run: docker buildx version', release_job)
+        self.assertNotIn('docker/setup-qemu-action', release_job)
+        self.assertIn('rm -f -- "$DOCKER_CONFIG/config.json"', release_job)
+        self.assertNotIn('rm -rf -- "$DOCKER_CONFIG"', release_job)
+
     def test_control_survives_source_checkout_workspace_cleanup(self):
         workflow = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
         for job in ('backend-readonly-preflight', 'release'):

@@ -247,10 +247,6 @@ jobs:
           test "$(git -C "$GITHUB_WORKSPACE/source" rev-parse HEAD)" = "$SOURCE_SHA"
           test -s "$BOTCORD_RELEASE_CONTROL_ROOT/infra/eks/ouraca_release.py"
           test -s "$BOTCORD_RELEASE_CONTROL_ROOT/backend/scripts/conversation_release_gate.py"
-      - uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
-      - uses: docker/setup-buildx-action@v3
       - name: Prepare isolated registry credentials and read-only EKS context
         run: |
           set -euo pipefail
@@ -262,6 +258,14 @@ jobs:
           kubeconfig="$(mktemp "$RUNNER_TEMP/botcord-ouraca-kube.XXXXXX")"
           aws eks update-kubeconfig --name ouraca --region us-east-1 --kubeconfig "$kubeconfig"
           echo "KUBECONFIG=$kubeconfig" >> "$GITHUB_ENV"
+      - name: Require the native ARM64 Docker runner
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in aarch64|arm64) ;; *) echo "Native ARM64 runner required" >&2; exit 1 ;; esac
+          test "$(docker version --format '{{.Server.Arch}}')" = arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Verify Buildx uses the isolated Docker configuration
+        run: docker buildx version
       - name: Restore original candidate record on rerun
         if: github.run_attempt != 1
         uses: actions/download-artifact@v4
@@ -296,5 +300,5 @@ jobs:
         if: always()
         run: |
           if [[ "${BOTCORD_RELEASE_CONTROL_ROOT:-}" == "$RUNNER_TEMP"/botcord-ouraca-control.* ]]; then rm -rf -- "$BOTCORD_RELEASE_CONTROL_ROOT"; fi
-          if [[ "${DOCKER_CONFIG:-}" == "$RUNNER_TEMP"/botcord-ouraca-docker.* ]]; then rm -rf -- "$DOCKER_CONFIG"; fi
+          if [[ "${DOCKER_CONFIG:-}" == "$RUNNER_TEMP"/botcord-ouraca-docker.* ]]; then rm -f -- "$DOCKER_CONFIG/config.json"; fi
           if [[ "${KUBECONFIG:-}" == "$RUNNER_TEMP"/botcord-ouraca-kube.* ]]; then rm -f -- "$KUBECONFIG"; fi
