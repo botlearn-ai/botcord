@@ -17,7 +17,7 @@ TEST_REF = 'fzchrymqyrzolvkfwgds'
 CONTROL_KEY = 'BOTCORD_HUB_CONTROL_PRIVATE_KEY'
 SERVICES = ('botcord-frontend', 'botcord-backend', 'botcord-gateway-ingress')
 LEGACY_ENDPOINTS = ('https://d10dq5ql2cnile.cloudfront.net', 'https://dyj0lk6smgyt2.cloudfront.net')
-SHARED_ENDPOINTS = ('https://web-test.botcord.chat', 'https://api-test.botcord.chat')
+SHARED_ENDPOINTS = ('https://www.test.botcord.chat', 'https://api.test.botcord.chat')
 ENDPOINT_FIELDS = {
     '/botcord/test/botcord-frontend/configs': ('NEXT_PUBLIC_APP_URL', 'NEXT_PUBLIC_HUB_BASE_URL'),
     '/botcord/test/botcord-backend/configs': ('FRONTEND_BASE_URL', 'HUB_PUBLIC_BASE_URL'),

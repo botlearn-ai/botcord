@@ -26,8 +26,8 @@ Inputs remain in GitHub's existing secret stores:
   `BOTCORD_BETA_GATE_ENABLED=false`, `BOTCORD_SHOW_MESSAGE_STATUS=false`.
   App/Hub URLs must match one registered pair in role order. The existing pair is
   `https://d10dq5ql2cnile.cloudfront.net` and `https://dyj0lk6smgyt2.cloudfront.net`.
-  The shared CloudFront pair is `https://web-test.botcord.chat` and
-  `https://api-test.botcord.chat`. Mixed pairs, production hosts, credentials,
+  The shared CloudFront pair is `https://www.test.botcord.chat` and
+  `https://api.test.botcord.chat`. Mixed pairs, production hosts, credentials,
   explicit ports and additional URL components are rejected.
 
 The script validates the database host or pooler project identity, both legacy

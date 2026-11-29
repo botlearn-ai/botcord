@@ -117,8 +117,8 @@ class TestUSParameters(unittest.TestCase):
             tuple(reversed(MODULE.SHARED_ENDPOINTS)),
             ('https://www.botcord.chat', 'https://api.botcord.chat'),
             ('https://fixture.cloudfront.net', MODULE.LEGACY_ENDPOINTS[1]),
-            ('https://user@web-test.botcord.chat', MODULE.SHARED_ENDPOINTS[1]),
-            ('https://web-test.botcord.chat:443', MODULE.SHARED_ENDPOINTS[1]),
+            ('https://user@www.test.botcord.chat', MODULE.SHARED_ENDPOINTS[1]),
+            ('https://www.test.botcord.chat:443', MODULE.SHARED_ENDPOINTS[1]),
             (MODULE.SHARED_ENDPOINTS[0] + '/callback', MODULE.SHARED_ENDPOINTS[1]),
             (MODULE.SHARED_ENDPOINTS[0] + '?next=/', MODULE.SHARED_ENDPOINTS[1]),
         ):
