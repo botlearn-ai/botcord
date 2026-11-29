@@ -72,6 +72,88 @@ class RuntimeTests(unittest.TestCase):
                 release.validate_image('frontend', IMAGE, SHA, '42')
 
 
+class ObserverTests(unittest.TestCase):
+    def observed(self):
+        deployment, pods = RuntimeTests.state(self)
+        deployment['metadata']['labels'] = {
+            'kustomize.toolkit.fluxcd.io/name': 'botcord-test',
+            'kustomize.toolkit.fluxcd.io/namespace': 'flux-system',
+        }
+        revision = 'sha256:' + 'c' * 64
+        return {
+            'source': {
+                'metadata': {'generation': 3},
+                'spec': {'verify': {'provider': 'cosign'}},
+                'status': {'observedGeneration': 3, 'conditions': [{'type': 'Ready', 'status': 'True'}],
+                           'artifact': {'revision': revision, 'metadata': {'org.opencontainers.image.revision': 'main@sha1:' + SHA}}},
+            },
+            'flux': {'metadata': {'generation': 4}, 'status': {
+                'observedGeneration': 4, 'conditions': [{'type': 'Ready', 'status': 'True'}],
+                'lastAppliedRevision': revision,
+            }},
+            'deployment': deployment,
+            'pods': pods,
+        }
+
+    def test_observer_invokes_only_fixed_function_and_registered_target(self):
+        expected = self.observed()
+        def invoke(*args):
+            self.assertEqual(args[:3], ('aws', 'lambda', 'invoke'))
+            self.assertEqual(args[args.index('--function-name') + 1], 'botcord-ouraca-release-observer')
+            self.assertEqual(args[args.index('--region') + 1], 'us-east-1')
+            self.assertEqual(json.loads(args[args.index('--payload') + 1]), {'environment': 'test', 'component': 'backend'})
+            Path(args[-3]).write_text(json.dumps(expected))
+            return json.dumps({'StatusCode': 200})
+        with patch.object(release, 'run', side_effect=invoke):
+            self.assertEqual(release.observe_runtime('test', 'backend'), expected)
+        with patch.object(release, 'run') as command:
+            for environment, component in [('other', 'backend'), ('test', 'arbitrary')]:
+                with self.assertRaisesRegex(ValueError, 'unregistered'):
+                    release.observe_runtime(environment, component)
+            command.assert_not_called()
+
+    def test_observer_function_errors_and_malformed_payloads_fail_closed(self):
+        for metadata, payload in [
+            ({'StatusCode': 200, 'FunctionError': 'Unhandled'}, self.observed()),
+            ({'StatusCode': 202}, self.observed()),
+            ({'StatusCode': 200}, {'errorMessage': 'private diagnostic'}),
+            ({'StatusCode': 200}, dict(self.observed(), pods=[])),
+            ({'StatusCode': 200}, dict(self.observed(), secrets={})),
+        ]:
+            def invoke(*args):
+                Path(args[-3]).write_text(json.dumps(payload))
+                return json.dumps(metadata)
+            with self.subTest(metadata=metadata), patch.object(release, 'run', side_effect=invoke):
+                with self.assertRaises(ValueError) as raised:
+                    release.observe_runtime('test', 'backend')
+                self.assertNotIn('private diagnostic', str(raised.exception))
+
+    def test_wait_still_requires_signed_flux_and_actual_runtime_identity(self):
+        args = argparse.Namespace(environment='test', component='backend', image=IMAGE, timeout=1)
+        valid = self.observed()
+        with patch.object(release, 'observe_runtime', return_value=valid):
+            release.wait(args)
+        changes = [
+            ('source', ('spec', 'verify', 'provider'), 'other'),
+            ('source', ('status', 'observedGeneration'), 0),
+            ('source', ('status', 'artifact', 'metadata', 'org.opencontainers.image.revision'), 'unreviewed'),
+            ('flux', ('status', 'lastAppliedRevision'), 'stale'),
+            ('deployment', ('metadata', 'labels', 'kustomize.toolkit.fluxcd.io/name'), 'other'),
+            ('deployment', ('status', 'readyReplicas'), 0),
+            ('deployment', ('spec', 'template', 'spec', 'containers'), [{'name': 'hub', 'image': IMAGE + '0'}]),
+            ('pods', ('items',), []),
+        ]
+        for resource, keys, value in changes:
+            observed = copy.deepcopy(valid)
+            target = observed[resource]
+            for key in keys[:-1]:
+                target = target[key]
+            target[keys[-1]] = value
+            with self.subTest(resource=resource, keys=keys), patch.object(release, 'observe_runtime', return_value=observed), patch.object(release.time, 'monotonic', side_effect=[0, 0, 2]), patch.object(release.time, 'sleep'):
+                with self.assertRaises(TimeoutError):
+                    release.wait(args)
+
+
 class CandidateRecordTests(unittest.TestCase):
     def test_rerun_uses_original_record_and_rejects_marker_drift(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -222,7 +304,8 @@ class WorkflowTests(unittest.TestCase):
     def test_signed_source_and_flux_ownership_are_verified(self):
         content = (ROOT / 'infra/eks/ouraca_release.py').read_text()
         self.assertIn('== "cosign"', content)
-        self.assertIn('"ouraca-gitops"', content)
+        self.assertIn('"botcord-ouraca-release-observer"', content)
+        self.assertNotIn('"kubectl"', content)
         self.assertIn('lastAppliedRevision', content)
         self.assertIn('artifact.get("revision")', content)
         self.assertIn('org.opencontainers.image.revision', content)

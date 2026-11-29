@@ -187,7 +187,7 @@ jobs:
       contents: read
       actions: read
       id-token: write
-    runs-on: ubuntu-24.04-arm
+    runs-on: codebuild-botlearn-runner-cb-hk-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.environment }}-${{ inputs.component }}
     needs: [preflight, migrate, backend-readonly-preflight]
     if: >-
       always() &&
@@ -211,9 +211,6 @@ jobs:
           aws-region: us-east-1
           allowed-account-ids: '928112001319'
           role-duration-seconds: 10800
-      - uses: azure/setup-kubectl@v4
-        with:
-          version: v1.36.0
       - name: Require reviewed main control and explicit migration phase
         run: |
           set -euo pipefail
@@ -260,7 +257,7 @@ jobs:
           test "$(git -C "$GITHUB_WORKSPACE/source" rev-parse HEAD)" = "$SOURCE_SHA"
           test -s "$BOTCORD_RELEASE_CONTROL_ROOT/infra/eks/ouraca_release.py"
           test -s "$BOTCORD_RELEASE_CONTROL_ROOT/backend/scripts/conversation_release_gate.py"
-      - name: Prepare isolated registry credentials and read-only EKS context
+      - name: Prepare isolated registry credentials
         run: |
           set -euo pipefail
           DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/botcord-ouraca-docker.XXXXXX")"
@@ -268,9 +265,6 @@ jobs:
           export DOCKER_CONFIG
           echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
           aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin 928112001319.dkr.ecr.us-east-1.amazonaws.com
-          kubeconfig="$(mktemp "$RUNNER_TEMP/botcord-ouraca-kube.XXXXXX")"
-          aws eks update-kubeconfig --name ouraca --region us-east-1 --kubeconfig "$kubeconfig"
-          echo "KUBECONFIG=$kubeconfig" >> "$GITHUB_ENV"
       - name: Require the native ARM64 Docker runner
         run: |
           set -euo pipefail
@@ -314,4 +308,3 @@ jobs:
         run: |
           if [[ "${BOTCORD_RELEASE_CONTROL_ROOT:-}" == "$RUNNER_TEMP"/botcord-ouraca-control.* ]]; then rm -rf -- "$BOTCORD_RELEASE_CONTROL_ROOT"; fi
           if [[ "${DOCKER_CONFIG:-}" == "$RUNNER_TEMP"/botcord-ouraca-docker.* ]]; then rm -f -- "$DOCKER_CONFIG/config.json"; fi
-          if [[ "${KUBECONFIG:-}" == "$RUNNER_TEMP"/botcord-ouraca-kube.* ]]; then rm -f -- "$KUBECONFIG"; fi

@@ -88,12 +88,42 @@ must be literal `true`/`false`. Test never falls back to production variables.
 Public browser configuration must match the reviewed runtime configuration;
 runtime env cannot repair a built frontend bundle.
 
-The build/verification job requires the shared US `AmazonEC2DevOpsRole` identity
-and checks the STS assumed-role ARN before publication. That role requires read-only EKS access to `ouraca-gitops` OCIRepository,
-`botcord-prod` / `botcord-test` Flux Kustomizations, Deployments and Pods, plus
-ECR build/push/read permissions in the fixed US account. Runtime secrets remain
-in environment SSM/External Secrets and are not read by these verification
-steps. No extra cross-repository credential is required.
+The build/verification job uses the existing ephemeral ARM64 CodeBuild GitHub
+Actions runner `botlearn-runner-cb-hk` in Hong Kong. Its organization webhook
+must allow BotCord workflow jobs. The label includes run ID, attempt,
+environment and component, so concurrent components do not compete for a
+persistent deployment host.
+
+The job assumes `botcord-github-ouraca-release` using GitHub OIDC and checks its
+STS ARN before publication. The role must allow a 10800-second session and
+trust only the approved BotCord `Production`, `FrontendProduction`, and
+`USTest` environments. Its permissions cover the three fixed US BotCord ECR
+repositories and invocation of `botcord-ouraca-release-observer` in `us-east-1`.
+The runner has no direct EKS access or runtime Secret permissions.
+
+The observer is a dedicated read-only Lambda inside the Ouraca VPC. It accepts
+only registered environment/component pairs and returns the fixed
+`source`, `flux`, `deployment`, and `pods` observations with unrelated fields
+removed. The application still verifies the signed OCI source, exact Flux
+revision, ownership, replica counts, immutable deployment image and actual Pod
+imageIDs before completing a release. Function errors and malformed responses
+fail closed. No kubeconfig, SSH hop or EKS public CIDR change is required.
+No extra cross-repository credential is required.
+
+SQL migration jobs and the backend read-only schema gate use `ubuntu-latest`.
+Existing `Production` approvals and the explicit production migration opt-in
+remain required. Infrastructure contracts have an opt-in
+`verify_hosted_database` dispatch input for the USTest read-only gate; run it
+from approved `main` after review, without changing environment protection.
+It neither executes migrations nor repairs capture data.
+
+The separate manually invoked Dokploy personal-development path uses
+`ubuntu-24.04-arm` with the `DokployTest` environment and the independent
+ECR-only OIDC role `botcord-github-dokploy-test`. It retains the existing
+same-repository PR source selection, exact image digests and Dokploy API
+deployment. It has no EKS permissions or access to the retired EC2 runner.
+The DokployTest environment must permit only reviewed `main` workflow control;
+the application source may still be the explicitly selected same-repository PR.
 
 ## Disposable business acceptance
 
