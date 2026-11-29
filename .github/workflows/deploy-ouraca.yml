@@ -300,5 +300,5 @@ jobs:
         if: always()
         run: |
           if [[ "${BOTCORD_RELEASE_CONTROL_ROOT:-}" == "$RUNNER_TEMP"/botcord-ouraca-control.* ]]; then rm -rf -- "$BOTCORD_RELEASE_CONTROL_ROOT"; fi
-          if [[ "${DOCKER_CONFIG:-}" == "$RUNNER_TEMP"/botcord-ouraca-docker.* ]]; then rm -rf -- "$DOCKER_CONFIG"; fi
+          if [[ "${DOCKER_CONFIG:-}" == "$RUNNER_TEMP"/botcord-ouraca-docker.* ]]; then rm -f -- "$DOCKER_CONFIG/config.json"; fi
           if [[ "${KUBECONFIG:-}" == "$RUNNER_TEMP"/botcord-ouraca-kube.* ]]; then rm -f -- "$KUBECONFIG"; fi

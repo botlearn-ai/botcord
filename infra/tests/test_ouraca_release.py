@@ -135,6 +135,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("docker version --format '{{.Server.Arch}}'", release_job)
         self.assertIn('run: docker buildx version', release_job)
         self.assertNotIn('docker/setup-qemu-action', release_job)
+        self.assertIn('rm -f -- "$DOCKER_CONFIG/config.json"', release_job)
+        self.assertNotIn('rm -rf -- "$DOCKER_CONFIG"', release_job)
 
     def test_control_survives_source_checkout_workspace_cleanup(self):
         workflow = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
