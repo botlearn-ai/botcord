@@ -235,7 +235,7 @@ jobs:
       (needs.deploy-gateway-ingress-prod.result == 'success' || needs.deploy-gateway-ingress-prod.result == 'skipped') &&
       !(needs.deploy-backend-prod.result == 'skipped' && needs.deploy-frontend-prod.result == 'skipped' && needs.deploy-gateway-ingress-prod.result == 'skipped') &&
       needs.prepare.outputs.publish_mode != 'redeploy'
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
