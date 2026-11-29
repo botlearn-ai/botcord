@@ -27,8 +27,11 @@ from websockets.asyncio.client import connect
 
 PROJECTS = {"test": "fzchrymqyrzolvkfwgds", "prod": "czgzvulavmtexfqagccy"}
 ROOTS = {
-    "test": ("https://d10dq5ql2cnile.cloudfront.net", "https://dyj0lk6smgyt2.cloudfront.net"),
-    "prod": ("https://www.botcord.chat", "https://api.botcord.chat"),
+    "test": (
+        ("https://d10dq5ql2cnile.cloudfront.net", "https://dyj0lk6smgyt2.cloudfront.net"),
+        ("https://www.test.botcord.chat", "https://api.test.botcord.chat"),
+    ),
+    "prod": (("https://www.botcord.chat", "https://api.botcord.chat"),),
 }
 
 
@@ -42,7 +45,7 @@ def validate_config(c):
     env = c["environment"]
     require(env in PROJECTS, "Acceptance boundary failed")
     require(c["supabase_url"] == f"https://{PROJECTS[env]}.supabase.co", "Acceptance boundary failed")
-    require((c["web"], c["hub"]) == ROOTS[env], "Acceptance boundary failed")
+    require((c["web"], c["hub"]) in ROOTS[env], "Acceptance boundary failed")
     database = urlparse(c["database_url"])
     require(database.scheme in ("postgres", "postgresql"), "Database protocol rejected")
     require(

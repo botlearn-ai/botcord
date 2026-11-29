@@ -11,11 +11,33 @@ spec.loader.exec_module(module)
 
 def config(environment="test"):
     ref = module.PROJECTS[environment]
-    return dict(environment=environment, supabase_url=f"https://{ref}.supabase.co", web=module.ROOTS[environment][0], hub=module.ROOTS[environment][1], database_url=f"postgresql://fixture@db.{ref}.supabase.co/postgres", anon="fixture", service="fixture", execute_disposable_fixture=True)
+    web, hub = module.ROOTS[environment][0]
+    return dict(environment=environment, supabase_url=f"https://{ref}.supabase.co", web=web, hub=hub, database_url=f"postgresql://fixture@db.{ref}.supabase.co/postgres", anon="fixture", service="fixture", execute_disposable_fixture=True)
 
 
 def test_test_target_is_allowed_without_production_gate():
     module.validate_config(config())
+
+
+@pytest.mark.parametrize("web,hub", module.ROOTS["test"])
+def test_registered_test_endpoint_pairs_are_allowed(web, hub):
+    c = config()
+    c.update(web=web, hub=hub)
+    module.validate_config(c)
+
+
+@pytest.mark.parametrize("web,hub", [
+    (module.ROOTS["test"][0][0], module.ROOTS["test"][1][1]),
+    (module.ROOTS["test"][1][0], module.ROOTS["test"][0][1]),
+    tuple(reversed(module.ROOTS["test"][1])),
+    ("https://www.test.botcord.chat/other", "https://api.test.botcord.chat"),
+    ("https://www.test.botcord.chat", "https://api.botcord.chat"),
+])
+def test_partial_migration_or_unregistered_test_endpoint_pairs_are_rejected(web, hub):
+    c = config()
+    c.update(web=web, hub=hub)
+    with pytest.raises(AssertionError, match="Acceptance boundary failed"):
+        module.validate_config(c)
 
 
 def test_prod_requires_explicit_restored_traffic_gate():
