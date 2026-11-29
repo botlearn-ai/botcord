@@ -27,4 +27,3 @@ jobs:
       component: ${{ matrix.component }}
       environment: test
       ref: ${{ github.event.workflow_run.head_sha }}
-    secrets: inherit
