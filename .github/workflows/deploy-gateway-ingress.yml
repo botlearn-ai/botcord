@@ -26,6 +26,10 @@ on:
 
 # The old US direct deployment is permanently retired. Keep this callable
 # contract for Release; missing phase configuration must fail before publishing.
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   validate-production:
     runs-on: ubuntu-latest
@@ -44,6 +48,10 @@ jobs:
 
   ouraca:
     needs: validate-production
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     uses: ./.github/workflows/deploy-ouraca.yml
     with:
       component: gateway-ingress

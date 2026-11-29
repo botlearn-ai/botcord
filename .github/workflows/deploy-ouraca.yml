@@ -20,36 +20,14 @@ on:
       publish_mode:
         type: string
         default: normal
+      verify_only:
+        description: Read current Test state without building or publishing any candidate
+        type: boolean
+        default: false
       run_migrations:
         type: boolean
         default: false
       image:
-        type: string
-        default: ''
-  workflow_dispatch:
-    inputs:
-      component:
-        type: choice
-        options: [frontend, backend, gateway-ingress]
-        required: true
-      environment:
-        type: choice
-        options: [prod, test]
-        default: prod
-      ref:
-        description: Exact CI-verified source SHA; rollback/redeploy require a historical artifact
-        type: string
-        required: true
-      publish_mode:
-        type: choice
-        options: [normal, rollback, redeploy]
-        default: normal
-      run_migrations:
-        description: Run production SQL migrations before publishing any candidate marker
-        type: boolean
-        default: false
-      image:
-        description: Optional exact immutable historical component image
         type: string
         default: ''
 
@@ -70,6 +48,9 @@ jobs:
       RELEASE_COMPONENT: ${{ inputs.component }}
       RELEASE_ENVIRONMENT: ${{ inputs.environment }}
       RELEASE_MODE: ${{ inputs.publish_mode }}
+      VERIFY_ONLY: ${{ inputs.verify_only }}
+      RUN_MIGRATIONS: ${{ inputs.run_migrations }}
+      VERIFY_IMAGE: ${{ inputs.image }}
       PROD_CLUSTER: ${{ vars.BOTCORD_PRODUCTION_CLUSTER }}
       TEST_CLUSTER: ${{ vars.BOTCORD_TEST_CLUSTER }}
     steps:
@@ -77,6 +58,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
+          if [[ "$VERIFY_ONLY" == true ]]; then
+            test "$RELEASE_ENVIRONMENT" = test
+            test "$RUN_MIGRATIONS" = false
+            test "$RELEASE_MODE" = normal
+            [[ "$VERIFY_IMAGE" =~ ^928112001319[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/botlearn-ai/botcord-${RELEASE_COMPONENT}@sha256:[0-9a-f]{64}$ ]] || { echo "Verification requires the exact reviewed Test component digest" >&2; exit 1; }
+          fi
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           case "$RELEASE_COMPONENT" in frontend|backend|gateway-ingress) ;; *) exit 1;; esac
           case "$RELEASE_ENVIRONMENT" in
@@ -96,7 +83,7 @@ jobs:
   migrate:
     needs: preflight
     if: inputs.run_migrations && inputs.environment == 'prod'
-    runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
+    runs-on: ubuntu-latest
     environment: Production
     timeout-minutes: 15
     steps:
@@ -122,7 +109,7 @@ jobs:
       always() && inputs.component == 'backend' &&
       needs.preflight.result == 'success' &&
       (needs.migrate.result == 'success' || needs.migrate.result == 'skipped')
-    runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
+    runs-on: ubuntu-latest
     environment: ${{ inputs.environment == 'prod' && 'Production' || 'USTest' }}
     timeout-minutes: 15
     steps:
@@ -183,28 +170,51 @@ jobs:
           if [[ "${BOTCORD_RELEASE_CONTROL_ROOT:-}" == "$RUNNER_TEMP"/botcord-ouraca-control.* ]]; then rm -rf -- "$BOTCORD_RELEASE_CONTROL_ROOT"; fi
 
   release:
-    runs-on: [self-hosted, deploy-host, us-east-1, botlearn-runner-us]
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    runs-on:
+      - codebuild-botlearn-runner-cb-hk-${{ github.run_id }}-${{ github.run_attempt }}
+      - botcord-ouraca-${{ inputs.environment }}-${{ inputs.component }}
     needs: [preflight, migrate, backend-readonly-preflight]
     if: >-
       always() &&
       (needs.backend-readonly-preflight.result == 'success' || (inputs.component != 'backend' && needs.backend-readonly-preflight.result == 'skipped')) &&
       needs.preflight.result == 'success' && (needs.migrate.result == 'success' || needs.migrate.result == 'skipped')
     environment: ${{ inputs.environment == 'test' && 'USTest' || inputs.component == 'frontend' && 'FrontendProduction' || 'Production' }}
-    timeout-minutes: 160
+    timeout-minutes: 140
+    outputs:
+      candidate_digest: ${{ steps.candidate.outputs.digest }}
     env:
       AWS_REGION: us-east-1
       RELEASE_COMPONENT: ${{ inputs.component }}
       RELEASE_ENVIRONMENT: ${{ inputs.environment }}
       RELEASE_MODE: ${{ inputs.publish_mode }}
+      VERIFY_ONLY: ${{ inputs.verify_only }}
+      RUN_MIGRATIONS: ${{ inputs.run_migrations }}
+      VERIFY_IMAGE: ${{ inputs.image }}
       HISTORICAL_IMAGE: ${{ inputs.image }}
       SOURCE_SHA: ${{ inputs.ref }}
       PROD_CLUSTER: ${{ vars.BOTCORD_PRODUCTION_CLUSTER }}
       TEST_CLUSTER: ${{ vars.BOTCORD_TEST_CLUSTER }}
     steps:
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: arn:aws:iam::928112001319:role/botcord-github-ouraca-release
+          aws-region: us-east-1
+          allowed-account-ids: '928112001319'
+          role-duration-seconds: 10800
       - name: Require reviewed main control and explicit migration phase
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
+          if [[ "$VERIFY_ONLY" == true ]]; then
+            test "$RELEASE_ENVIRONMENT" = test
+            test "$RUN_MIGRATIONS" = false
+            test "$RELEASE_MODE" = normal
+            [[ "$VERIFY_IMAGE" =~ ^928112001319[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/botlearn-ai/botcord-${RELEASE_COMPONENT}@sha256:[0-9a-f]{64}$ ]] || { echo "Verification requires the exact reviewed Test component digest" >&2; exit 1; }
+          fi
           case "$RELEASE_COMPONENT" in frontend|backend|gateway-ingress) ;; *) exit 1;; esac
           case "$RELEASE_ENVIRONMENT" in
             prod) test "$PROD_CLUSTER" = us-ouraca ;;
@@ -215,7 +225,7 @@ jobs:
           test "$(aws sts get-caller-identity --query Account --output text)" = 928112001319
           caller_arn="$(aws sts get-caller-identity --query Arn --output text)"
           case "$caller_arn" in
-            arn:aws:sts::928112001319:assumed-role/AmazonEC2DevOpsRole/*) ;;
+            arn:aws:sts::928112001319:assumed-role/botcord-github-ouraca-release/*) ;;
             *) echo "Unexpected US runner role; refusing candidate publication and EKS verification" >&2; exit 1 ;;
           esac
       - uses: actions/checkout@v6
@@ -247,7 +257,7 @@ jobs:
           test "$(git -C "$GITHUB_WORKSPACE/source" rev-parse HEAD)" = "$SOURCE_SHA"
           test -s "$BOTCORD_RELEASE_CONTROL_ROOT/infra/eks/ouraca_release.py"
           test -s "$BOTCORD_RELEASE_CONTROL_ROOT/backend/scripts/conversation_release_gate.py"
-      - name: Prepare isolated registry credentials and read-only EKS context
+      - name: Prepare isolated registry credentials
         run: |
           set -euo pipefail
           DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/botcord-ouraca-docker.XXXXXX")"
@@ -255,9 +265,6 @@ jobs:
           export DOCKER_CONFIG
           echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
           aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin 928112001319.dkr.ecr.us-east-1.amazonaws.com
-          kubeconfig="$(mktemp "$RUNNER_TEMP/botcord-ouraca-kube.XXXXXX")"
-          aws eks update-kubeconfig --name ouraca --region us-east-1 --kubeconfig "$kubeconfig"
-          echo "KUBECONFIG=$kubeconfig" >> "$GITHUB_ENV"
       - name: Require the native ARM64 Docker runner
         run: |
           set -euo pipefail
@@ -267,13 +274,14 @@ jobs:
       - name: Verify Buildx uses the isolated Docker configuration
         run: docker buildx version
       - name: Restore original candidate record on rerun
-        if: github.run_attempt != 1
+        if: ${{ !inputs.verify_only && github.run_attempt != 1 }}
         uses: actions/download-artifact@v4
         with:
           name: ouraca-${{ inputs.environment }}-${{ inputs.component }}-candidate
           path: ${{ runner.temp }}/ouraca-${{ github.run_id }}-${{ inputs.environment }}-${{ inputs.component }}-candidate
       - name: Build or recover the immutable candidate after the Release migration gate
         id: candidate
+        if: ${{ !inputs.verify_only }}
         working-directory: source
         env:
           NEXT_PUBLIC_APP_URL: ${{ vars.BOTCORD_APP_URL || (inputs.environment == 'prod' && vars.BOTCORD_PROD_APP_URL || '') }}
@@ -286,19 +294,51 @@ jobs:
         run: python3 "$BOTCORD_RELEASE_CONTROL_ROOT/infra/eks/ouraca_release.py" candidate --component "$RELEASE_COMPONENT" --environment "$RELEASE_ENVIRONMENT" --mode "$RELEASE_MODE" --image "$HISTORICAL_IMAGE" --record "$RUNNER_TEMP/ouraca-$GITHUB_RUN_ID-$RELEASE_ENVIRONMENT-$RELEASE_COMPONENT-candidate/record.json"
       - name: Preserve immutable candidate identity
         uses: actions/upload-artifact@v4
-        if: github.run_attempt == 1
+        if: ${{ !inputs.verify_only && github.run_attempt == 1 }}
         with:
           name: ouraca-${{ inputs.environment }}-${{ inputs.component }}-candidate
           path: ${{ runner.temp }}/ouraca-${{ github.run_id }}-${{ inputs.environment }}-${{ inputs.component }}-candidate/record.json
           retention-days: 30
           if-no-files-found: error
-      - name: Await reviewed signed Flux artifact and verify actual us-ouraca imageIDs
-        env:
-          EXPECTED_IMAGE: ${{ steps.candidate.outputs.image }}
-        run: python3 "$BOTCORD_RELEASE_CONTROL_ROOT/infra/eks/ouraca_release.py" wait --component "$RELEASE_COMPONENT" --environment "$RELEASE_ENVIRONMENT" --image "$EXPECTED_IMAGE"
       - name: Remove isolated credentials
         if: always()
         run: |
           if [[ "${BOTCORD_RELEASE_CONTROL_ROOT:-}" == "$RUNNER_TEMP"/botcord-ouraca-control.* ]]; then rm -rf -- "$BOTCORD_RELEASE_CONTROL_ROOT"; fi
           if [[ "${DOCKER_CONFIG:-}" == "$RUNNER_TEMP"/botcord-ouraca-docker.* ]]; then rm -f -- "$DOCKER_CONFIG/config.json"; fi
-          if [[ "${KUBECONFIG:-}" == "$RUNNER_TEMP"/botcord-ouraca-kube.* ]]; then rm -f -- "$KUBECONFIG"; fi
+
+  verify:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    environment: ${{ inputs.environment == 'test' && 'USTest' || inputs.component == 'frontend' && 'FrontendProduction' || 'Production' }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: arn:aws:iam::928112001319:role/botcord-github-ouraca-release
+          aws-region: us-east-1
+          allowed-account-ids: '928112001319'
+          role-duration-seconds: 10800
+      - name: Await reviewed signed Flux artifact and verify actual us-ouraca imageIDs
+        env:
+          RELEASE_COMPONENT: ${{ inputs.component }}
+          RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+          VERIFY_ONLY: ${{ inputs.verify_only }}
+          VERIFY_IMAGE: ${{ inputs.image }}
+          CANDIDATE_DIGEST: ${{ needs.release.outputs.candidate_digest }}
+        run: |
+          set -euo pipefail
+          if [[ "$VERIFY_ONLY" == true ]]; then
+            EXPECTED_IMAGE="$VERIFY_IMAGE"
+          else
+            [[ "$CANDIDATE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Missing exact candidate digest" >&2; exit 1; }
+            EXPECTED_IMAGE="928112001319.dkr.ecr.us-east-1.amazonaws.com/botlearn-ai/botcord-$RELEASE_COMPONENT@$CANDIDATE_DIGEST"
+          fi
+          python3 infra/eks/ouraca_release.py wait --component "$RELEASE_COMPONENT" --environment "$RELEASE_ENVIRONMENT" --image "$EXPECTED_IMAGE"

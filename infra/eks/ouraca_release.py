@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import time
 
 REGISTRY = "928112001319.dkr.ecr.us-east-1.amazonaws.com"
@@ -143,7 +144,7 @@ def candidate(args):
     print("Review workflow: https://github.com/readai-team/aibrary-devops/actions/workflows/"
           f"botcord-ouraca-release-pr.yml (environment={args.environment}, component={args.component}, candidate_tag={tag})", flush=True)
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        output.write(f"image={image}\nsource_sha={sha}\n")
+        output.write(f"image={image}\ndigest={digest}\nsource_sha={sha}\n")
 
 
 def verify_runtime(deployment, pods, image):
@@ -170,26 +171,46 @@ def verify_runtime(deployment, pods, image):
     return True
 
 
+def observe_runtime(environment, component):
+    if environment not in ("prod", "test") or component not in COMPONENTS:
+        raise ValueError("unregistered Ouraca observation target")
+    with tempfile.TemporaryDirectory(prefix="botcord-ouraca-observer-") as directory:
+        response = Path(directory) / "response.json"
+        metadata = json.loads(run(
+            "aws", "lambda", "invoke", "--region", "us-east-1",
+            "--function-name", "botcord-ouraca-release-observer",
+            "--cli-binary-format", "raw-in-base64-out",
+            "--payload", json.dumps(dict(environment=environment, component=component)),
+            str(response), "--output", "json"))
+        if metadata.get("StatusCode") != 200 or metadata.get("FunctionError"):
+            raise ValueError("Ouraca read-only observer failed")
+        observed = json.loads(response.read_text())
+        if (not isinstance(observed, dict)
+                or set(observed) != {"source", "flux", "deployment", "pods"}
+                or not all(isinstance(value, dict) for value in observed.values())):
+            raise ValueError("invalid Ouraca read-only observer response")
+        return observed
+
+
 def wait(args):
     deadline = time.monotonic() + args.timeout
     namespace = f"botcord-{args.environment}"
     deployment = f"botcord-{args.component}"
-    kube = ["kubectl", "--kubeconfig", os.environ["KUBECONFIG"], "--context",
-            "arn:aws:eks:us-east-1:928112001319:cluster/ouraca"]
     while time.monotonic() < deadline:
-        source = json.loads(run(*kube, "-n", "flux-system", "get", "ocirepository", "ouraca-gitops", "-o", "json"))
+        observed = observe_runtime(args.environment, args.component)
+        source = observed["source"]
         artifact = source.get("status", {}).get("artifact", {})
         git_revision = artifact.get("metadata", {}).get("org.opencontainers.image.revision", "")
         signed = source.get("spec", {}).get("verify", {}).get("provider") == "cosign"
         source_ready = any(c["type"] == "Ready" and c["status"] == "True" for c in source.get("status", {}).get("conditions", []))
-        flux = json.loads(run(*kube, "-n", "flux-system", "get", "kustomization", namespace, "-o", "json"))
+        flux = observed["flux"]
         ready = any(c["type"] == "Ready" and c["status"] == "True" for c in flux.get("status", {}).get("conditions", []))
         if (signed and source_ready and source.get("status", {}).get("observedGeneration") == source["metadata"]["generation"]
                 and re.fullmatch(r"main@sha1:[0-9a-f]{40}", git_revision)
                 and ready and flux.get("status", {}).get("observedGeneration") == flux["metadata"]["generation"]
                 and flux.get("status", {}).get("lastAppliedRevision") == artifact.get("revision")):
-            dep = json.loads(run(*kube, "-n", namespace, "get", "deployment", deployment, "-o", "json"))
-            pods = json.loads(run(*kube, "-n", namespace, "get", "pods", "-l", f"app={deployment}", "-o", "json"))
+            dep = observed["deployment"]
+            pods = observed["pods"]
             owner = dep["metadata"].get("labels", {})
             if (owner.get("kustomize.toolkit.fluxcd.io/name") == namespace
                     and owner.get("kustomize.toolkit.fluxcd.io/namespace") == "flux-system"

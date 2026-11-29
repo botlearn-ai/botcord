@@ -125,6 +125,7 @@ jobs:
       (inputs.run_tests == false || needs.backend-tests.result == 'success')
     permissions:
       contents: write
+      id-token: write
     uses: ./.github/workflows/deploy-dokploy-test.yml
     with:
       ref: ${{ needs.prepare.outputs.head_sha }}

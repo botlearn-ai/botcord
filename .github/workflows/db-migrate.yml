@@ -38,7 +38,7 @@ jobs:
   # ── Preview migration ────────────────────────────────────────────────────────
   migrate-preview:
     name: Migrate (preview)
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     if: inputs.environment == 'preview'
     timeout-minutes: 15
     defaults:
@@ -59,7 +59,7 @@ jobs:
   # ── Production migration ─────────────────────────────────────────────────────
   migrate-prod:
     name: Migrate (production)
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     needs: [prod-gate]
     if: inputs.environment == 'production' && needs.prod-gate.result == 'success'
     environment: Production

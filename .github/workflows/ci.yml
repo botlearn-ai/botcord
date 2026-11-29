@@ -185,6 +185,7 @@ jobs:
       (needs.infra-ci.result == 'success' || needs.infra-ci.result == 'skipped')
     permissions:
       contents: write
+      id-token: write
     uses: ./.github/workflows/deploy-dokploy-test.yml
     with:
       ref: ${{ github.sha }}

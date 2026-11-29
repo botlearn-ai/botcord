@@ -88,12 +88,65 @@ must be literal `true`/`false`. Test never falls back to production variables.
 Public browser configuration must match the reviewed runtime configuration;
 runtime env cannot repair a built frontend bundle.
 
-The build/verification job requires the shared US `AmazonEC2DevOpsRole` identity
-and checks the STS assumed-role ARN before publication. That role requires read-only EKS access to `ouraca-gitops` OCIRepository,
-`botcord-prod` / `botcord-test` Flux Kustomizations, Deployments and Pods, plus
-ECR build/push/read permissions in the fixed US account. Runtime secrets remain
-in environment SSM/External Secrets and are not read by these verification
-steps. No extra cross-repository credential is required.
+The image build job uses the existing ephemeral ARM64 CodeBuild GitHub
+Actions runner `botlearn-runner-cb-hk` in Hong Kong. Its organization webhook
+must allow BotCord workflow jobs. The label includes run ID, attempt,
+environment and component, so concurrent components do not compete for a
+persistent deployment host.
+
+The job assumes `botcord-github-ouraca-release` using GitHub OIDC and checks its
+STS ARN before publication. The role must allow a 10800-second session and
+trust only the approved BotCord `Production`, `FrontendProduction`, and
+`USTest` environments. Its permissions cover the three fixed US BotCord ECR
+repositories and invocation of `botcord-ouraca-release-observer` in `us-east-1`.
+The runner has no direct EKS access or runtime Secret permissions.
+
+After the candidate is frozen, a separate GitHub hosted verification job in the
+same reusable workflow and environment assumes its own OIDC session. Only the
+immutable candidate digest crosses the job boundary, and the fixed registry
+and component repository are reconstructed by reviewed control code. The
+hosted job waits up to two hours for review/Flux and checks the observer. It
+never rebuilds an image or receives the build job credentials. The shared HK
+builder is released before the human review wait begins.
+
+The observer is a dedicated read-only Lambda inside the Ouraca VPC. It accepts
+only registered environment/component pairs and returns the fixed
+`source`, `flux`, `deployment`, and `pods` observations with unrelated fields
+removed. The application still verifies the signed OCI source, exact Flux
+revision, ownership, replica counts, immutable deployment image and actual Pod
+imageIDs before completing a release. Function errors and malformed responses
+fail closed. No kubeconfig, SSH hop or EKS public CIDR change is required.
+No extra cross-repository credential is required.
+
+SQL migration jobs and the backend read-only schema gate use `ubuntu-latest`.
+Existing `Production` approvals and the explicit production migration opt-in
+remain required. Infrastructure contracts have an opt-in
+`verify_hosted_database` dispatch input for the USTest read-only gate; run it
+from approved `main` after review, without changing environment protection.
+It neither executes migrations nor repairs capture data.
+
+Manual Ouraca releases use the thin `release-ouraca.yml` dispatch wrapper;
+`deploy-ouraca.yml` is reusable only, so OIDC always receives the trusted
+`job_workflow_ref` claim. All component, environment, source, migration,
+rollback/redeploy and exact-image inputs remain available through the wrapper.
+
+After merging the runner migration, verify without publishing a candidate:
+read the backend image from the reviewed current Test GitOps manifest, then
+run `infra-check.yml` on `main` with `verify_ouraca_runner=true` and
+`expected_test_image` set to that full immutable image. This invokes the same
+HK release job and backend read-only database gate. It verifies AWS identity,
+ARM64 Docker and ECR login on HK, then checks signed Flux/Pod state on the hosted
+verification job against the supplied reviewed image; `verify_only` skips candidate build, tag publication and artifact upload.
+It is restricted to Test, normal mode and `run_migrations=false`. Never obtain
+the expected digest from the workload being verified.
+
+The separate manually invoked Dokploy personal-development path uses
+`ubuntu-24.04-arm` with the `DokployTest` environment and the independent
+ECR-only OIDC role `botcord-github-dokploy-test`. It retains the existing
+same-repository PR source selection, exact image digests and Dokploy API
+deployment. It has no EKS permissions or access to the retired EC2 runner.
+The DokployTest environment must permit only reviewed `main` workflow control;
+the application source may still be the explicitly selected same-repository PR.
 
 ## Disposable business acceptance
 

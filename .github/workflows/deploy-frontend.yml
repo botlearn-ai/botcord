@@ -106,6 +106,10 @@ jobs:
 
   ouraca:
     if: vars.BOTCORD_PRODUCTION_CLUSTER == 'us-ouraca' && !inputs.build_only && !inputs.preflight_only
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     uses: ./.github/workflows/deploy-ouraca.yml
     with:
       component: frontend

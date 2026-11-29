@@ -72,6 +72,88 @@ class RuntimeTests(unittest.TestCase):
                 release.validate_image('frontend', IMAGE, SHA, '42')
 
 
+class ObserverTests(unittest.TestCase):
+    def observed(self):
+        deployment, pods = RuntimeTests.state(self)
+        deployment['metadata']['labels'] = {
+            'kustomize.toolkit.fluxcd.io/name': 'botcord-test',
+            'kustomize.toolkit.fluxcd.io/namespace': 'flux-system',
+        }
+        revision = 'sha256:' + 'c' * 64
+        return {
+            'source': {
+                'metadata': {'generation': 3},
+                'spec': {'verify': {'provider': 'cosign'}},
+                'status': {'observedGeneration': 3, 'conditions': [{'type': 'Ready', 'status': 'True'}],
+                           'artifact': {'revision': revision, 'metadata': {'org.opencontainers.image.revision': 'main@sha1:' + SHA}}},
+            },
+            'flux': {'metadata': {'generation': 4}, 'status': {
+                'observedGeneration': 4, 'conditions': [{'type': 'Ready', 'status': 'True'}],
+                'lastAppliedRevision': revision,
+            }},
+            'deployment': deployment,
+            'pods': pods,
+        }
+
+    def test_observer_invokes_only_fixed_function_and_registered_target(self):
+        expected = self.observed()
+        def invoke(*args):
+            self.assertEqual(args[:3], ('aws', 'lambda', 'invoke'))
+            self.assertEqual(args[args.index('--function-name') + 1], 'botcord-ouraca-release-observer')
+            self.assertEqual(args[args.index('--region') + 1], 'us-east-1')
+            self.assertEqual(json.loads(args[args.index('--payload') + 1]), {'environment': 'test', 'component': 'backend'})
+            Path(args[-3]).write_text(json.dumps(expected))
+            return json.dumps({'StatusCode': 200})
+        with patch.object(release, 'run', side_effect=invoke):
+            self.assertEqual(release.observe_runtime('test', 'backend'), expected)
+        with patch.object(release, 'run') as command:
+            for environment, component in [('other', 'backend'), ('test', 'arbitrary')]:
+                with self.assertRaisesRegex(ValueError, 'unregistered'):
+                    release.observe_runtime(environment, component)
+            command.assert_not_called()
+
+    def test_observer_function_errors_and_malformed_payloads_fail_closed(self):
+        for metadata, payload in [
+            ({'StatusCode': 200, 'FunctionError': 'Unhandled'}, self.observed()),
+            ({'StatusCode': 202}, self.observed()),
+            ({'StatusCode': 200}, {'errorMessage': 'private diagnostic'}),
+            ({'StatusCode': 200}, dict(self.observed(), pods=[])),
+            ({'StatusCode': 200}, dict(self.observed(), secrets={})),
+        ]:
+            def invoke(*args):
+                Path(args[-3]).write_text(json.dumps(payload))
+                return json.dumps(metadata)
+            with self.subTest(metadata=metadata), patch.object(release, 'run', side_effect=invoke):
+                with self.assertRaises(ValueError) as raised:
+                    release.observe_runtime('test', 'backend')
+                self.assertNotIn('private diagnostic', str(raised.exception))
+
+    def test_wait_still_requires_signed_flux_and_actual_runtime_identity(self):
+        args = argparse.Namespace(environment='test', component='backend', image=IMAGE, timeout=1)
+        valid = self.observed()
+        with patch.object(release, 'observe_runtime', return_value=valid):
+            release.wait(args)
+        changes = [
+            ('source', ('spec', 'verify', 'provider'), 'other'),
+            ('source', ('status', 'observedGeneration'), 0),
+            ('source', ('status', 'artifact', 'metadata', 'org.opencontainers.image.revision'), 'unreviewed'),
+            ('flux', ('status', 'lastAppliedRevision'), 'stale'),
+            ('deployment', ('metadata', 'labels', 'kustomize.toolkit.fluxcd.io/name'), 'other'),
+            ('deployment', ('status', 'readyReplicas'), 0),
+            ('deployment', ('spec', 'template', 'spec', 'containers'), [{'name': 'hub', 'image': IMAGE + '0'}]),
+            ('pods', ('items',), []),
+        ]
+        for resource, keys, value in changes:
+            observed = copy.deepcopy(valid)
+            target = observed[resource]
+            for key in keys[:-1]:
+                target = target[key]
+            target[keys[-1]] = value
+            with self.subTest(resource=resource, keys=keys), patch.object(release, 'observe_runtime', return_value=observed), patch.object(release.time, 'monotonic', side_effect=[0, 0, 2]), patch.object(release.time, 'sleep'):
+                with self.assertRaises(TimeoutError):
+                    release.wait(args)
+
+
 class CandidateRecordTests(unittest.TestCase):
     def test_rerun_uses_original_record_and_rejects_marker_drift(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -85,6 +167,7 @@ class CandidateRecordTests(unittest.TestCase):
                 validate.assert_called_once_with('backend', IMAGE, SHA, '42')
                 aws.assert_not_called()
                 self.assertIn(IMAGE, output.read_text())
+                self.assertIn('digest=' + IMAGE.split('@')[1], output.read_text())
             args.image = ''
             with patch.dict(os.environ, env), patch.object(release, 'run', return_value=SHA), patch.object(release, 'existing_tag', return_value='sha256:' + 'c' * 64):
                 with self.assertRaisesRegex(ValueError, 'drifted'):
@@ -99,6 +182,53 @@ class CandidateRecordTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_readonly_runner_verification_is_test_only_and_cannot_publish(self):
+        workflow = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
+        preflight = workflow.split('  preflight:\n', 1)[1].split('  migrate:\n', 1)[0]
+        script = textwrap.dedent(preflight.split('        run: |\n', 1)[1].split('      - uses:', 1)[0])
+        base = dict(os.environ, GITHUB_REF='refs/heads/main', SOURCE_SHA=SHA,
+                    RELEASE_COMPONENT='backend', RELEASE_ENVIRONMENT='test',
+                    RELEASE_MODE='normal', VERIFY_ONLY='true', RUN_MIGRATIONS='false',
+                    VERIFY_IMAGE=IMAGE, PROD_CLUSTER='us-ouraca', TEST_CLUSTER='us-ouraca')
+        for changed, succeeds in [({}, True), ({'RELEASE_ENVIRONMENT': 'prod'}, False),
+                                  ({'RUN_MIGRATIONS': 'true'}, False),
+                                  ({'VERIFY_IMAGE': ''}, False),
+                                  ({'VERIFY_IMAGE': IMAGE.split('@')[0] + ':test'}, False),
+                                  ({'VERIFY_IMAGE': IMAGE.replace('backend@', 'frontend@')}, False),
+                                  ({'RELEASE_MODE': 'rollback'}, False)]:
+            result = subprocess.run(['bash', '-c', script], env=dict(base, **changed), capture_output=True)
+            with self.subTest(changed=changed):
+                self.assertEqual(result.returncode == 0, succeeds)
+        self.assertIn('if: ${{ !inputs.verify_only }}', workflow.split('        id: candidate\n', 1)[1])
+        self.assertIn('if: ${{ !inputs.verify_only && github.run_attempt == 1 }}', workflow)
+        self.assertIn('if: ${{ !inputs.verify_only && github.run_attempt != 1 }}', workflow)
+        self.assertIn('candidate_digest: ${{ steps.candidate.outputs.digest }}', workflow)
+        self.assertIn('CANDIDATE_DIGEST: ${{ needs.release.outputs.candidate_digest }}', workflow)
+        dispatch = (ROOT / '.github/workflows/release-ouraca.yml').read_text()
+        for field in ('component', 'environment', 'ref', 'publish_mode', 'verify_only', 'run_migrations', 'image'):
+            self.assertIn(field + ': ${{ inputs.' + field + ' }}', dispatch)
+        infra = (ROOT / '.github/workflows/infra-check.yml').read_text().split('  ouraca-runner:\n')[1]
+        self.assertIn('uses: ./.github/workflows/deploy-ouraca.yml', infra)
+        self.assertIn('verify_only: true', infra)
+        self.assertIn('run_migrations: false', infra)
+        self.assertIn('image: ${{ inputs.expected_test_image }}', infra)
+
+    def test_review_wait_releases_the_shared_builder_and_passes_only_digest(self):
+        workflow = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
+        build, verify = workflow.split('  release:\n', 1)[1].split('\n  verify:\n', 1)
+        self.assertNotIn('ouraca_release.py" wait', build)
+        self.assertIn('candidate_digest: ${{ steps.candidate.outputs.digest }}', build)
+        self.assertIn('needs: release', verify)
+        self.assertIn('runs-on: ubuntu-latest', verify)
+        self.assertIn('ref: ${{ github.workflow_sha }}', verify)
+        self.assertIn('role/botcord-github-ouraca-release', verify)
+        self.assertIn("'FrontendProduction' || 'Production'", verify)
+        self.assertIn('CANDIDATE_DIGEST: ${{ needs.release.outputs.candidate_digest }}', verify)
+        self.assertIn('python3 infra/eks/ouraca_release.py wait', verify)
+        for forbidden in ('docker ', 'candidate --', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY',
+                          'steps.candidate.outputs.image', 'secrets.PRODUCTION_DATABASE_URL'):
+            self.assertNotIn(forbidden, verify)
+
     def test_old_backend_and_gateway_writes_are_permanently_removed(self):
         for filename in ('deploy-backend.yml', 'deploy-gateway-ingress.yml'):
             content = (ROOT / '.github/workflows' / filename).read_text()
@@ -135,8 +265,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('frontend-ready', content)
         self.assertIn('expected_image: ${{ inputs.frontend_image }}', content)
         manual = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
-        self.assertIn('workflow_dispatch:', manual)
-        self.assertIn('options: [normal, rollback, redeploy]', manual)
+        self.assertNotIn('workflow_dispatch:', manual)
+        dispatch = (ROOT / '.github/workflows/release-ouraca.yml').read_text()
+        self.assertIn('workflow_dispatch:', dispatch)
+        self.assertIn('uses: ./.github/workflows/deploy-ouraca.yml', dispatch)
+        self.assertIn('id-token: write', dispatch)
+        self.assertIn('options: [normal, rollback, redeploy]', dispatch)
         self.assertIn('needs: [preflight, migrate]', manual)
         self.assertLess(manual.index('test "$PROD_CLUSTER" = us-ouraca'), manual.index('  migrate:'))
 
@@ -222,13 +356,14 @@ class WorkflowTests(unittest.TestCase):
     def test_signed_source_and_flux_ownership_are_verified(self):
         content = (ROOT / 'infra/eks/ouraca_release.py').read_text()
         self.assertIn('== "cosign"', content)
-        self.assertIn('"ouraca-gitops"', content)
+        self.assertIn('"botcord-ouraca-release-observer"', content)
+        self.assertNotIn('"kubectl"', content)
         self.assertIn('lastAppliedRevision', content)
         self.assertIn('artifact.get("revision")', content)
         self.assertIn('org.opencontainers.image.revision', content)
         self.assertIn('kustomize.toolkit.fluxcd.io/name', content)
         workflow = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
-        self.assertIn('arn:aws:sts::928112001319:assumed-role/AmazonEC2DevOpsRole/*', workflow)
+        self.assertIn('arn:aws:sts::928112001319:assumed-role/botcord-github-ouraca-release/*', workflow)
         self.assertNotIn('rollout restart', content)
         self.assertIn('botcord-ouraca-release-pr.yml', content)
         self.assertNotIn('botcord-frontend-release-pr.yml', content)
