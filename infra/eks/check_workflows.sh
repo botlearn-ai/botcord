@@ -28,4 +28,6 @@ fi
   .github/workflows/infra-check.yml \
   .github/workflows/release.yml \
   .github/workflows/deploy-frontend.yml \
-  .github/workflows/prepare-frontend-production.yml
+  .github/workflows/prepare-frontend-production.yml \
+  .github/workflows/deploy-ouraca.yml \
+  .github/workflows/test-ouraca.yml

@@ -1,0 +1,169 @@
+import argparse
+import copy
+import os
+import tempfile
+import importlib.util
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location('ouraca_release', ROOT / 'infra/eks/ouraca_release.py')
+release = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(release)
+SHA = 'a' * 40
+IMAGE = release.REGISTRY + '/botlearn-ai/botcord-backend@sha256:' + 'b' * 64
+
+
+class RuntimeTests(unittest.TestCase):
+    def state(self):
+        deployment = {
+            'metadata': {'generation': 2},
+            'spec': {'replicas': 1, 'template': {'spec': {'containers': [{'name': 'hub', 'image': IMAGE}]}}},
+            'status': {'observedGeneration': 2, 'replicas': 1, 'updatedReplicas': 1, 'readyReplicas': 1, 'availableReplicas': 1},
+        }
+        pods = {'items': [{'metadata': {}, 'spec': {'containers': [{'name': 'hub', 'image': IMAGE}]},
+                           'status': {'containerStatuses': [{'name': 'hub', 'ready': True, 'imageID': IMAGE}]}}]}
+        return deployment, pods
+
+    def test_ready_counts_and_runtime_digest_are_required(self):
+        deployment, pods = self.state()
+        self.assertTrue(release.verify_runtime(deployment, pods, IMAGE))
+        for field in ('replicas', 'updatedReplicas', 'readyReplicas', 'availableReplicas'):
+            changed = copy.deepcopy(deployment)
+            changed['status'][field] = 0
+            self.assertFalse(release.verify_runtime(changed, pods, IMAGE))
+        pods['items'][0]['status']['containerStatuses'][0]['imageID'] = 'sha256:' + 'c' * 64
+        self.assertFalse(release.verify_runtime(deployment, pods, IMAGE))
+
+    def test_mixed_old_pods_and_mutable_images_are_rejected(self):
+        deployment, pods = self.state()
+        pods['items'].append(copy.deepcopy(pods['items'][0]))
+        self.assertFalse(release.verify_runtime(deployment, pods, IMAGE))
+        deployment, pods = self.state()
+        pods['items'][0]['spec']['containers'][0]['image'] = IMAGE.split('@')[0] + ':prod'
+        self.assertFalse(release.verify_runtime(deployment, pods, IMAGE))
+
+    def test_candidate_marker_is_separate_from_legacy_and_test(self):
+        self.assertEqual(release.marker('prod', 'normal', SHA, '42'), f'ouraca-release-{SHA}-42')
+        self.assertEqual(release.marker('test', 'normal', SHA, '42'), f'ouraca-test-release-{SHA}-42')
+        self.assertEqual(release.marker('prod', 'rollback', SHA, '99'), f'ouraca-rollback-{SHA}-99')
+
+    def test_candidate_validation_checks_platform_source_and_run(self):
+        inspected = {'Os': 'linux', 'Architecture': 'arm64', 'RepoDigests': [IMAGE], 'Config': {'Labels': {
+            'org.opencontainers.image.revision': SHA,
+            'org.opencontainers.image.source': 'https://github.com/botlearn-ai/botcord',
+            'com.botcord.release.run-id': '42',
+        }}}
+        def command(*args):
+            return json.dumps([inspected]) if args[:3] == ('docker', 'image', 'inspect') else ''
+        with patch.object(release, 'run', side_effect=command):
+            release.validate_image('backend', IMAGE, SHA, '42')
+            with self.assertRaisesRegex(ValueError, 'trusted application'):
+                release.validate_image('backend', IMAGE, SHA, '43')
+            inspected['Architecture'] = 'amd64'
+            with self.assertRaisesRegex(ValueError, 'ARM64'):
+                release.validate_image('backend', IMAGE, SHA, '42')
+            with self.assertRaisesRegex(ValueError, 'fixed US registry'):
+                release.validate_image('frontend', IMAGE, SHA, '42')
+
+
+class CandidateRecordTests(unittest.TestCase):
+    def test_rerun_uses_original_record_and_rejects_marker_drift(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = Path(directory) / 'record.json'
+            record.write_text(json.dumps({'source_sha': SHA, 'marker': release.marker('prod', 'normal', SHA, '42'), 'image': IMAGE}))
+            output = Path(directory) / 'output'
+            args = argparse.Namespace(component='backend', environment='prod', mode='normal', image='', record=record)
+            env = {'GITHUB_RUN_ID': '42', 'GITHUB_RUN_ATTEMPT': '2', 'GITHUB_OUTPUT': str(output)}
+            with patch.dict(os.environ, env), patch.object(release, 'run', return_value=SHA), patch.object(release, 'validate_image') as validate, patch.object(release, 'existing_tag', return_value=IMAGE.split('@')[1]), patch.object(release, 'aws') as aws:
+                release.candidate(args)
+                validate.assert_called_once_with('backend', IMAGE, SHA, '42')
+                aws.assert_not_called()
+                self.assertIn(IMAGE, output.read_text())
+            args.image = ''
+            with patch.dict(os.environ, env), patch.object(release, 'run', return_value=SHA), patch.object(release, 'existing_tag', return_value='sha256:' + 'c' * 64):
+                with self.assertRaisesRegex(ValueError, 'drifted'):
+                    release.candidate(args)
+
+    def test_rerun_without_saved_record_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = argparse.Namespace(component='backend', environment='prod', mode='normal', image='', record=Path(directory)/'missing')
+            with patch.dict(os.environ, {'GITHUB_RUN_ID': '42', 'GITHUB_RUN_ATTEMPT': '2'}), patch.object(release, 'run', return_value=SHA):
+                with self.assertRaisesRegex(ValueError, 'original immutable'):
+                    release.candidate(args)
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_legacy_writes_are_disabled_at_all_reusable_boundaries(self):
+        for filename in ('deploy-backend.yml', 'deploy-frontend.yml', 'deploy-gateway-ingress.yml'):
+            content = (ROOT / '.github/workflows' / filename).read_text()
+            self.assertGreaterEqual(content.count("vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca'"), 2)
+            self.assertIn("vars.BOTCORD_PRODUCTION_CLUSTER == 'us-ouraca'", content)
+            self.assertIn('uses: ./.github/workflows/deploy-ouraca.yml', content)
+
+    def test_release_keeps_all_three_new_deployments_reachable(self):
+        content = (ROOT / '.github/workflows/release.yml').read_text()
+        for job in ('deploy-backend-prod', 'deploy-frontend-prod', 'deploy-gateway-ingress-prod'):
+            section = content.split('  ' + job + ':\n')[1].split('    uses:', 1)[0]
+            self.assertNotIn("vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca'", section)
+            self.assertIn("needs.release-preflight.result == 'success'", section)
+            self.assertIn("needs.migrate-prod.result == 'success'", section)
+        for job in ('frontend-candidate', 'frontend-ready'):
+            section = content.split('  ' + job + ':\n')[1].split('    uses:', 1)[0]
+            self.assertIn("vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca'", section)
+
+    def test_migrations_precede_candidate_and_trusted_control_is_separate(self):
+        content = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
+        self.assertLess(content.index('uv run python scripts/run_sql_migrations.py'), content.index('ouraca_release.py candidate'))
+        self.assertIn('ref: ${{ github.workflow_sha }}', content)
+        self.assertIn('python3 ../.deployment-control/infra/eks/ouraca_release.py candidate', content)
+        self.assertNotIn('kubectl apply', content)
+        self.assertNotIn('/www/devops', content)
+        self.assertNotIn('DEVOPS_READ_TOKEN', content)
+
+    def test_backend_schema_capture_gate_cannot_be_skipped_with_optional_migrations(self):
+        content = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
+        gate = content.split('  backend-readonly-preflight:\n')[1].split('  release:\n')[0]
+        self.assertNotIn('inputs.run_migrations', gate)
+        self.assertIn("needs.migrate.result == 'skipped'", gate)
+        self.assertIn("inputs.component == 'backend'", gate)
+        self.assertIn("'Production' || 'USTest'", gate)
+        self.assertIn('readonly-preflight --source-root "$GITHUB_WORKSPACE/source/backend"', gate)
+        self.assertIn('ref: ${{ github.workflow_sha }}', gate)
+        self.assertIn('ref: ${{ inputs.ref }}', gate)
+        release_job = content.split('  release:\n')[1]
+        self.assertIn('needs: [preflight, migrate, backend-readonly-preflight]', release_job)
+        self.assertIn("needs.backend-readonly-preflight.result == 'success'", release_job)
+        self.assertIn("inputs.component != 'backend'", release_job)
+        self.assertNotIn('secrets: inherit', content)
+        self.assertNotIn('kubectl exec', content)
+
+    def test_main_test_waits_for_successful_ci_in_separate_workflow(self):
+        content = (ROOT / '.github/workflows/test-ouraca.yml').read_text()
+        self.assertIn('workflow_run:', content)
+        self.assertIn("github.event.workflow_run.conclusion == 'success'", content)
+        self.assertIn("github.event.workflow_run.head_repository.full_name == 'botlearn-ai/botcord'", content)
+        self.assertIn('component: [frontend, backend, gateway-ingress]', content)
+        self.assertIn('environment: test', content)
+        ci = (ROOT / '.github/workflows/ci.yml').read_text()
+        self.assertIn("vars.BOTCORD_TEST_CLUSTER != 'us-ouraca'", ci)
+
+    def test_signed_source_and_flux_ownership_are_verified(self):
+        content = (ROOT / 'infra/eks/ouraca_release.py').read_text()
+        self.assertIn('== "cosign"', content)
+        self.assertIn('"ouraca-gitops"', content)
+        self.assertIn('lastAppliedRevision', content)
+        self.assertIn('artifact.get("revision")', content)
+        self.assertIn('org.opencontainers.image.revision', content)
+        self.assertIn('kustomize.toolkit.fluxcd.io/name', content)
+        workflow = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
+        self.assertIn('arn:aws:sts::928112001319:assumed-role/AmazonEC2DevOpsRole/*', workflow)
+        self.assertNotIn('rollout restart', content)
+        self.assertIn('botcord-ouraca-release-pr.yml', content)
+        self.assertNotIn('botcord-frontend-release-pr.yml', content)
+
+
+if __name__ == '__main__':
+    unittest.main()

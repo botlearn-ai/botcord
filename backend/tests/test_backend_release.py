@@ -96,3 +96,84 @@ def test_subprocess_failure_logs_only_safe_gate_diagnostic(monkeypatch, capsys):
     output = capsys.readouterr()
     assert "Unsupported baseline" in output.err
     assert "private" not in output.err + output.out
+
+
+@pytest.mark.parametrize("needs_migration,needs_017", [(False, False), (True, False), (False, True)])
+def test_ouraca_readonly_preflight_never_runs_maintenance(monkeypatch, capsys, needs_migration, needs_017):
+    import io
+    import json
+    import sys
+    from scripts import conversation_release_gate as gate
+
+    calls = []
+    monkeypatch.setenv("DATABASE_URL", "original-test-database")
+    monkeypatch.setenv("DATABASE_SCHEMA", "public")
+    connection = SimpleNamespace(close=lambda: calls.append("close"))
+    monkeypatch.setattr(sys, "argv", ["gate", "readonly-preflight"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"DATABASE_URL": "postgresql://withheld/database", "DATABASE_SCHEMA": "public"})))
+    monkeypatch.setattr(gate, "connect", lambda **kw: (calls.append(("connect", kw)) or (connection, "public")))
+    def preflight(conn, schema, **kwargs):
+        calls.append(("preflight", kwargs))
+        return {"needs_migration": needs_migration, "needs_017": needs_017}
+    monkeypatch.setattr(gate, "preflight", preflight)
+    for name in ("snapshot", "apply_migration", "restore", "backfill"):
+        monkeypatch.setattr(gate, name, lambda *args: pytest.fail("Read-only preflight must never execute maintenance"))
+    if needs_migration or needs_017:
+        with pytest.raises(gate.GateError, match="controlled maintenance executor"):
+            gate.main()
+    else:
+        gate.main()
+        assert json.loads(capsys.readouterr().out)["needs_migration"] is False
+    assert calls == [("connect", {"readonly": True}), ("preflight", {"readonly": True}), "close"]
+
+
+def test_ouraca_preflight_checks_capture_even_when_018_ledger_is_current(monkeypatch):
+    from scripts import conversation_release_gate as gate
+    class Cursor:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def execute(self, *args): pass
+        def fetchall(self): return [(gate.BASELINE,), (gate.MIGRATION,)]
+        def fetchone(self): return (0,)
+    connection = SimpleNamespace(cursor=Cursor)
+    calls = []
+    monkeypatch.setattr(gate, "validate_capture", lambda schema, **kw: calls.append((schema, kw)))
+    assert gate.preflight(connection, "public", readonly=True)["needs_migration"] is False
+    assert calls == [("public", {"readonly": True})]
+    def drift(*args, **kwargs): raise RuntimeError("outdated capture")
+    monkeypatch.setattr(gate, "validate_capture", drift)
+    assert gate.preflight(connection, "public", readonly=True)["needs_migration"] is True
+
+
+def test_ouraca_psycopg_session_is_readonly_before_any_query(monkeypatch):
+    import psycopg2
+    from scripts import conversation_release_gate as gate
+    calls = []
+    class Cursor:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def execute(self, *args): calls.append("query")
+        def fetchone(self): return ("public",)
+    connection = SimpleNamespace(cursor=Cursor, set_session=lambda **kw: calls.append(("session", kw)))
+    monkeypatch.setenv("DATABASE_URL", "postgresql://withheld/database")
+    monkeypatch.delenv("DATABASE_SCHEMA", raising=False)
+    monkeypatch.setattr(psycopg2, "connect", lambda *args, **kw: connection)
+    gate.connect(readonly=True)
+    assert calls[0] == ("session", {"readonly": True, "autocommit": True})
+
+
+def test_ouraca_capture_validation_transaction_is_explicitly_readonly(monkeypatch):
+    import sqlalchemy
+    from scripts import conversation_release_gate as gate
+    calls = []
+    class Transaction:
+        def __enter__(self): return connection
+        def __exit__(self, *args): pass
+    connection = SimpleNamespace(exec_driver_sql=lambda sql: calls.append(sql))
+    engine = SimpleNamespace(begin=Transaction, dispose=lambda: calls.append("dispose"))
+    monkeypatch.setenv("DATABASE_URL", "postgresql://withheld/database")
+    monkeypatch.delenv("DATABASE_SCHEMA", raising=False)
+    monkeypatch.setattr(sqlalchemy, "create_engine", lambda *args: engine)
+    monkeypatch.setattr(gate, "capture_validator", lambda capture: lambda *args: calls.append("validate"))
+    gate.validate_capture("public", readonly=True)
+    assert calls == ["SET TRANSACTION READ ONLY", "validate", "dispose"]

@@ -82,6 +82,7 @@ env:
 
 jobs:
   build-candidate:
+    if: vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca'
     name: Retired US frontend release entry
     runs-on: ubuntu-latest
     outputs:
@@ -95,9 +96,20 @@ jobs:
           exit 1
 
   deploy:
+    if: vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca'
     needs: build-candidate
     runs-on: ubuntu-latest
     outputs:
       deploy_url: ''
     steps:
       - run: exit 1
+
+  ouraca:
+    if: vars.BOTCORD_PRODUCTION_CLUSTER == 'us-ouraca' && !inputs.build_only && !inputs.preflight_only
+    uses: ./.github/workflows/deploy-ouraca.yml
+    with:
+      component: frontend
+      environment: prod
+      ref: ${{ inputs.ref }}
+      publish_mode: ${{ inputs.publish_mode == 'rollback' && 'rollback' || inputs.publish_mode == 'redeploy' && 'redeploy' || 'normal' }}
+      image: ${{ inputs.expected_image }}
