@@ -140,6 +140,8 @@ def candidate(args):
         args.record.parent.mkdir(parents=True, exist_ok=True)
         args.record.write_text(json.dumps(dict(source_sha=sha, marker=tag, image=image)) + "\n")
     print(f"Review {tag}: {image}", flush=True)
+    print("Review workflow: https://github.com/readai-team/aibrary-devops/actions/workflows/"
+          f"botcord-ouraca-release-pr.yml (environment={args.environment}, component={args.component}, candidate_tag={tag})", flush=True)
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         output.write(f"image={image}\nsource_sha={sha}\n")
 

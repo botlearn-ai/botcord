@@ -14,7 +14,7 @@ def workflow(name: str) -> str:
 
 
 class TestDokployWorkflowContracts(unittest.TestCase):
-    def test_vercel_is_retained_for_rollback_but_production_workflow_uses_eks(self):
+    def test_vercel_configuration_remains_and_legacy_production_entry_is_retired(self):
         config = json.loads((ROOT / "frontend" / "vercel.json").read_text())
         self.assertEqual(config["framework"], "nextjs")
         self.assertEqual(config["installCommand"], "pnpm install --ignore-workspace")
@@ -24,10 +24,10 @@ class TestDokployWorkflowContracts(unittest.TestCase):
         production_workflow = workflow("deploy-frontend.yml")
         self.assertNotIn("vercel build --prod", production_workflow)
         self.assertNotIn("vercel deploy --prebuilt --prod", production_workflow)
-        self.assertIn("platforms: linux/arm64", production_workflow)
-        self.assertIn("infra/eks/deploy_frontend.py", production_workflow)
-        self.assertIn("ref: ${{ github.workflow_sha }}", production_workflow)
-        self.assertIn("inputs.build_only != true", production_workflow)
+        self.assertIn("Reject retired production entry", production_workflow)
+        self.assertNotIn("infra/eks/deploy_frontend.py", production_workflow)
+        self.assertNotIn("self-hosted", production_workflow)
+        self.assertIn("exit 1", production_workflow)
 
     def test_pull_requests_validate_but_only_main_push_deploys(self):
         content = workflow("ci.yml")
@@ -146,7 +146,6 @@ class TestDokployWorkflowContracts(unittest.TestCase):
     def test_legacy_reusable_workflows_are_production_only(self):
         for name in (
             "deploy-backend.yml",
-            "deploy-frontend.yml",
             "deploy-gateway-ingress.yml",
         ):
             content = workflow(name)
@@ -160,15 +159,11 @@ class TestDokployWorkflowContracts(unittest.TestCase):
 
         self.assertNotIn("restart-preview:", workflow("deploy-gateway-ingress.yml"))
         frontend = workflow("deploy-frontend.yml")
-        self.assertIn("BOTCORD_PROD_APP_URL", frontend)
-        self.assertEqual(frontend.count('test "$GITHUB_REF" = "refs/heads/main"'), 2)
-        self.assertIn("Login to ECR for provenance verification", frontend)
-        self.assertIn('[[ "$BETA_GATE_ENABLED" =~ ^(true|false)$ ]]', frontend)
-        self.assertIn('[[ "$SHOW_MESSAGE_STATUS" =~ ^(true|false)$ ]]', frontend)
-        self.assertNotIn("BOTCORD_PROD_BETA_GATE_ENABLED ||", frontend)
-        self.assertNotIn("BOTCORD_PROD_SHOW_MESSAGE_STATUS ||", frontend)
-        self.assertIn("prod-$SOURCE_SHA-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}", frontend)
-        self.assertNotIn("VERCEL_TOKEN", frontend)
+        self.assertIn("Reject retired production entry", frontend)
+        self.assertIn("exit 1", frontend)
+        self.assertNotIn("self-hosted", frontend)
+        self.assertNotIn("aws ", frontend)
+        self.assertNotIn("uses: actions/checkout", frontend)
 
         release = workflow("release.yml")
         self.assertIn("uses: ./.github/workflows/deploy-backend.yml", release)

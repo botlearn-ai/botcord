@@ -5,8 +5,9 @@ BotCord migration is explicitly staged by repository variables. Set
 Flux declarations, secrets, storage and production cutover are ready. Set
 `BOTCORD_TEST_CLUSTER=us-ouraca` independently after the isolated US Test
 resources and `USTest` environment are ready. Until enabled, existing legacy
-entry points retain their current behavior; this change does not restore the
-retired DevOps host sync workflow. Never enable production midway through an
+entry points retain their current behavior, including the frontend entry
+explicitly retired by #1142. This change does not restore the retired DevOps
+host sync workflow or frontend host deployment. Never enable production midway through an
 active Release. Freeze releases during the cutover.
 
 ## Production Release
@@ -31,7 +32,8 @@ Then each selected component builds an ARM64, source/run-labelled
 immutable artifact. Hotfix builds use the same normal candidate path.
 
 Each component publishes `ouraca-release-<source SHA>-<run ID>` only after its
-migration gate succeeds. DevOps **BotCord US release PR** opens a separate,
+migration gate succeeds. DevOps **BotCord us-ouraca release PR**
+(`botcord-ouraca-release-pr.yml`) opens a separate,
 image-only PR against `eks/us-ouraca/apps/botcord/prod/kustomization.yaml`.
 Review/merge every selected component PR. The application neither merges PRs
 nor mutates Kubernetes workloads. Component PRs are independent; this is not an

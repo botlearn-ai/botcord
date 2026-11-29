@@ -22,7 +22,7 @@ jobs:
   # ── Safety gate for production ───────────────────────────────────────────────
   prod-gate:
     name: Production Guard
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     if: inputs.environment == 'production'
     timeout-minutes: 3
     steps:
@@ -82,7 +82,7 @@ jobs:
   # ── Feishu notification ──────────────────────────────────────────────────────
   notify:
     name: Notify Feishu
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     needs: [migrate-preview, migrate-prod]
     if: always() && (needs.migrate-preview.result != 'skipped' || needs.migrate-prod.result != 'skipped')
     timeout-minutes: 5

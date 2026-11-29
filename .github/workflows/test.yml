@@ -34,7 +34,7 @@ jobs:
   # ── Backend pytest ───────────────────────────────────────────────────────────
   backend-tests:
     name: Backend Tests
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     if: inputs.suite == 'backend' || inputs.suite == 'all'
     timeout-minutes: 25
     defaults:
@@ -53,7 +53,7 @@ jobs:
   # ── Node tests (frontend vitest) ─────────────────────────────────────────────
   node-tests:
     name: Node Tests
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     if: inputs.suite == 'node' || inputs.suite == 'all'
     timeout-minutes: 20
     steps:
