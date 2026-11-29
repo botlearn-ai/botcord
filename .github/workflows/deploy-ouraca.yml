@@ -174,14 +174,18 @@ jobs:
       contents: read
       actions: read
       id-token: write
-    runs-on: codebuild-botlearn-runner-cb-hk-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.environment }}-${{ inputs.component }}
+    runs-on:
+      - codebuild-botlearn-runner-cb-hk-${{ github.run_id }}-${{ github.run_attempt }}
+      - botcord-ouraca-${{ inputs.environment }}-${{ inputs.component }}
     needs: [preflight, migrate, backend-readonly-preflight]
     if: >-
       always() &&
       (needs.backend-readonly-preflight.result == 'success' || (inputs.component != 'backend' && needs.backend-readonly-preflight.result == 'skipped')) &&
       needs.preflight.result == 'success' && (needs.migrate.result == 'success' || needs.migrate.result == 'skipped')
     environment: ${{ inputs.environment == 'test' && 'USTest' || inputs.component == 'frontend' && 'FrontendProduction' || 'Production' }}
-    timeout-minutes: 160
+    timeout-minutes: 140
+    outputs:
+      candidate_digest: ${{ steps.candidate.outputs.digest }}
     env:
       AWS_REGION: us-east-1
       RELEASE_COMPONENT: ${{ inputs.component }}
@@ -296,12 +300,45 @@ jobs:
           path: ${{ runner.temp }}/ouraca-${{ github.run_id }}-${{ inputs.environment }}-${{ inputs.component }}-candidate/record.json
           retention-days: 30
           if-no-files-found: error
-      - name: Await reviewed signed Flux artifact and verify actual us-ouraca imageIDs
-        env:
-          EXPECTED_IMAGE: ${{ inputs.verify_only && inputs.image || steps.candidate.outputs.image }}
-        run: python3 "$BOTCORD_RELEASE_CONTROL_ROOT/infra/eks/ouraca_release.py" wait --component "$RELEASE_COMPONENT" --environment "$RELEASE_ENVIRONMENT" --image "$EXPECTED_IMAGE"
       - name: Remove isolated credentials
         if: always()
         run: |
           if [[ "${BOTCORD_RELEASE_CONTROL_ROOT:-}" == "$RUNNER_TEMP"/botcord-ouraca-control.* ]]; then rm -rf -- "$BOTCORD_RELEASE_CONTROL_ROOT"; fi
           if [[ "${DOCKER_CONFIG:-}" == "$RUNNER_TEMP"/botcord-ouraca-docker.* ]]; then rm -f -- "$DOCKER_CONFIG/config.json"; fi
+
+  verify:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    environment: ${{ inputs.environment == 'test' && 'USTest' || inputs.component == 'frontend' && 'FrontendProduction' || 'Production' }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: arn:aws:iam::928112001319:role/botcord-github-ouraca-release
+          aws-region: us-east-1
+          allowed-account-ids: '928112001319'
+          role-duration-seconds: 10800
+      - name: Await reviewed signed Flux artifact and verify actual us-ouraca imageIDs
+        env:
+          RELEASE_COMPONENT: ${{ inputs.component }}
+          RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+          VERIFY_ONLY: ${{ inputs.verify_only }}
+          VERIFY_IMAGE: ${{ inputs.image }}
+          CANDIDATE_DIGEST: ${{ needs.release.outputs.candidate_digest }}
+        run: |
+          set -euo pipefail
+          if [[ "$VERIFY_ONLY" == true ]]; then
+            EXPECTED_IMAGE="$VERIFY_IMAGE"
+          else
+            [[ "$CANDIDATE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Missing exact candidate digest" >&2; exit 1; }
+            EXPECTED_IMAGE="928112001319.dkr.ecr.us-east-1.amazonaws.com/botlearn-ai/botcord-$RELEASE_COMPONENT@$CANDIDATE_DIGEST"
+          fi
+          python3 infra/eks/ouraca_release.py wait --component "$RELEASE_COMPONENT" --environment "$RELEASE_ENVIRONMENT" --image "$EXPECTED_IMAGE"

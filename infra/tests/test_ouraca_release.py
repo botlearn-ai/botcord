@@ -167,6 +167,7 @@ class CandidateRecordTests(unittest.TestCase):
                 validate.assert_called_once_with('backend', IMAGE, SHA, '42')
                 aws.assert_not_called()
                 self.assertIn(IMAGE, output.read_text())
+                self.assertIn('digest=' + IMAGE.split('@')[1], output.read_text())
             args.image = ''
             with patch.dict(os.environ, env), patch.object(release, 'run', return_value=SHA), patch.object(release, 'existing_tag', return_value='sha256:' + 'c' * 64):
                 with self.assertRaisesRegex(ValueError, 'drifted'):
@@ -201,7 +202,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('if: ${{ !inputs.verify_only }}', workflow.split('        id: candidate\n', 1)[1])
         self.assertIn('if: ${{ !inputs.verify_only && github.run_attempt == 1 }}', workflow)
         self.assertIn('if: ${{ !inputs.verify_only && github.run_attempt != 1 }}', workflow)
-        self.assertIn('inputs.verify_only && inputs.image || steps.candidate.outputs.image', workflow)
+        self.assertIn('candidate_digest: ${{ steps.candidate.outputs.digest }}', workflow)
+        self.assertIn('CANDIDATE_DIGEST: ${{ needs.release.outputs.candidate_digest }}', workflow)
         dispatch = (ROOT / '.github/workflows/release-ouraca.yml').read_text()
         for field in ('component', 'environment', 'ref', 'publish_mode', 'verify_only', 'run_migrations', 'image'):
             self.assertIn(field + ': ${{ inputs.' + field + ' }}', dispatch)
@@ -210,6 +212,22 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('verify_only: true', infra)
         self.assertIn('run_migrations: false', infra)
         self.assertIn('image: ${{ inputs.expected_test_image }}', infra)
+
+    def test_review_wait_releases_the_shared_builder_and_passes_only_digest(self):
+        workflow = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
+        build, verify = workflow.split('  release:\n', 1)[1].split('\n  verify:\n', 1)
+        self.assertNotIn('ouraca_release.py" wait', build)
+        self.assertIn('candidate_digest: ${{ steps.candidate.outputs.digest }}', build)
+        self.assertIn('needs: release', verify)
+        self.assertIn('runs-on: ubuntu-latest', verify)
+        self.assertIn('ref: ${{ github.workflow_sha }}', verify)
+        self.assertIn('role/botcord-github-ouraca-release', verify)
+        self.assertIn("'FrontendProduction' || 'Production'", verify)
+        self.assertIn('CANDIDATE_DIGEST: ${{ needs.release.outputs.candidate_digest }}', verify)
+        self.assertIn('python3 infra/eks/ouraca_release.py wait', verify)
+        for forbidden in ('docker ', 'candidate --', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY',
+                          'steps.candidate.outputs.image', 'secrets.PRODUCTION_DATABASE_URL'):
+            self.assertNotIn(forbidden, verify)
 
     def test_old_backend_and_gateway_writes_are_permanently_removed(self):
         for filename in ('deploy-backend.yml', 'deploy-gateway-ingress.yml'):

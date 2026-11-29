@@ -42,7 +42,8 @@ class TestDokployWorkflowContracts(unittest.TestCase):
 
     def test_release_cloud_identity_is_ephemeral_and_dokploy_has_separate_scope(self):
         ouraca = workflow('deploy-ouraca.yml').split('  release:\n')[1]
-        self.assertIn('runs-on: codebuild-botlearn-runner-cb-hk-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.environment }}-${{ inputs.component }}', ouraca)
+        self.assertIn('codebuild-botlearn-runner-cb-hk-${{ github.run_id }}-${{ github.run_attempt }}', ouraca)
+        self.assertIn('botcord-ouraca-${{ inputs.environment }}-${{ inputs.component }}', ouraca)
         self.assertIn('id-token: write', ouraca)
         self.assertNotIn('KUBECONFIG', ouraca)
         self.assertNotIn('update-kubeconfig', ouraca)

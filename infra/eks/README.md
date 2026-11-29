@@ -88,7 +88,7 @@ must be literal `true`/`false`. Test never falls back to production variables.
 Public browser configuration must match the reviewed runtime configuration;
 runtime env cannot repair a built frontend bundle.
 
-The build/verification job uses the existing ephemeral ARM64 CodeBuild GitHub
+The image build job uses the existing ephemeral ARM64 CodeBuild GitHub
 Actions runner `botlearn-runner-cb-hk` in Hong Kong. Its organization webhook
 must allow BotCord workflow jobs. The label includes run ID, attempt,
 environment and component, so concurrent components do not compete for a
@@ -100,6 +100,14 @@ trust only the approved BotCord `Production`, `FrontendProduction`, and
 `USTest` environments. Its permissions cover the three fixed US BotCord ECR
 repositories and invocation of `botcord-ouraca-release-observer` in `us-east-1`.
 The runner has no direct EKS access or runtime Secret permissions.
+
+After the candidate is frozen, a separate GitHub hosted verification job in the
+same reusable workflow and environment assumes its own OIDC session. Only the
+immutable candidate digest crosses the job boundary, and the fixed registry
+and component repository are reconstructed by reviewed control code. The
+hosted job waits up to two hours for review/Flux and checks the observer. It
+never rebuilds an image or receives the build job credentials. The shared HK
+builder is released before the human review wait begins.
 
 The observer is a dedicated read-only Lambda inside the Ouraca VPC. It accepts
 only registered environment/component pairs and returns the fixed
@@ -127,8 +135,8 @@ read the backend image from the reviewed current Test GitOps manifest, then
 run `infra-check.yml` on `main` with `verify_ouraca_runner=true` and
 `expected_test_image` set to that full immutable image. This invokes the same
 HK release job and backend read-only database gate. It verifies AWS identity,
-ARM64 Docker, ECR login and signed Flux/Pod state against the supplied reviewed
-image; `verify_only` skips candidate build, tag publication and artifact upload.
+ARM64 Docker and ECR login on HK, then checks signed Flux/Pod state on the hosted
+verification job against the supplied reviewed image; `verify_only` skips candidate build, tag publication and artifact upload.
 It is restricted to Test, normal mode and `run_migrations=false`. Never obtain
 the expected digest from the workload being verified.
 

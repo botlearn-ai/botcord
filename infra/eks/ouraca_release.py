@@ -144,7 +144,7 @@ def candidate(args):
     print("Review workflow: https://github.com/readai-team/aibrary-devops/actions/workflows/"
           f"botcord-ouraca-release-pr.yml (environment={args.environment}, component={args.component}, candidate_tag={tag})", flush=True)
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        output.write(f"image={image}\nsource_sha={sha}\n")
+        output.write(f"image={image}\ndigest={digest}\nsource_sha={sha}\n")
 
 
 def verify_runtime(deployment, pods, image):
