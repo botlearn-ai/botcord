@@ -99,23 +99,46 @@ class CandidateRecordTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_legacy_writes_are_disabled_at_all_reusable_boundaries(self):
-        for filename in ('deploy-backend.yml', 'deploy-frontend.yml', 'deploy-gateway-ingress.yml'):
+    def test_old_backend_and_gateway_writes_are_permanently_removed(self):
+        for filename in ('deploy-backend.yml', 'deploy-gateway-ingress.yml'):
             content = (ROOT / '.github/workflows' / filename).read_text()
-            self.assertGreaterEqual(content.count("vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca'"), 2)
-            self.assertIn("vars.BOTCORD_PRODUCTION_CLUSTER == 'us-ouraca'", content)
+            self.assertIn('needs: validate-production', content)
             self.assertIn('uses: ./.github/workflows/deploy-ouraca.yml', content)
+            self.assertIn('environment: prod', content)
+            for forbidden in ('self-hosted', 'deploy_backend.py', 'kubectl ', '/www/devops',
+                              'docker build', 'docker push', "!= 'us-ouraca'"):
+                self.assertNotIn(forbidden, content)
 
-    def test_release_keeps_all_three_new_deployments_reachable(self):
+    def test_production_gates_execute_fail_closed_for_unset_and_old_cluster(self):
+        for filename in ('deploy-backend.yml', 'deploy-gateway-ingress.yml', 'release.yml'):
+            content = (ROOT / '.github/workflows' / filename).read_text()
+            job = 'release-preflight' if filename == 'release.yml' else 'validate-production'
+            section = content.split('  ' + job + ':\n', 1)[1]
+            script = textwrap.dedent(section.split('        run: |\n', 1)[1].split('\n\n', 1)[0])
+            for cluster in (None, '', 'us-aibrary', 'unknown', 'us-ouraca'):
+                for target in ('prod', 'test') if filename != 'release.yml' else ('prod',):
+                    env = dict(os.environ, PREPARE='success', TARGET_ENV=target)
+                    env.pop('PRODUCTION_CLUSTER', None)
+                    if cluster is not None:
+                        env['PRODUCTION_CLUSTER'] = cluster
+                    result = subprocess.run(['bash', '-c', script], env=env, capture_output=True)
+                    with self.subTest(workflow=filename, cluster=cluster, target=target):
+                        self.assertEqual(result.returncode == 0, cluster == 'us-ouraca' and target == 'prod')
+
+    def test_release_keeps_all_three_new_deployments_reachable_after_migrations(self):
         content = (ROOT / '.github/workflows/release.yml').read_text()
         for job in ('deploy-backend-prod', 'deploy-frontend-prod', 'deploy-gateway-ingress-prod'):
             section = content.split('  ' + job + ':\n')[1].split('    uses:', 1)[0]
-            self.assertNotIn("vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca'", section)
             self.assertIn("needs.release-preflight.result == 'success'", section)
             self.assertIn("needs.migrate-prod.result == 'success'", section)
-        for job in ('frontend-candidate', 'frontend-ready'):
-            section = content.split('  ' + job + ':\n')[1].split('    uses:', 1)[0]
-            self.assertIn("vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca'", section)
+        self.assertNotIn('frontend-candidate', content)
+        self.assertNotIn('frontend-ready', content)
+        self.assertIn('expected_image: ${{ inputs.frontend_image }}', content)
+        manual = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
+        self.assertIn('workflow_dispatch:', manual)
+        self.assertIn('options: [normal, rollback, redeploy]', manual)
+        self.assertIn('needs: [preflight, migrate]', manual)
+        self.assertLess(manual.index('test "$PROD_CLUSTER" = us-ouraca'), manual.index('  migrate:'))
 
     def test_migrations_precede_candidate_and_trusted_control_is_separate(self):
         content = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()

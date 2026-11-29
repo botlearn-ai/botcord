@@ -98,36 +98,9 @@ jobs:
           RELEASE_SNAPSHOT: ${{ runner.temp }}/release-request-${{ github.run_id }}/request.json
         run: python3 infra/eks/prepare_release.py --archive
 
-  frontend-candidate:
-    name: Prepare Frontend Candidate
-    needs: [prepare]
-    if: vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca' && (inputs.targets == 'both' || inputs.targets == 'all' || inputs.targets == 'frontend')
-    uses: ./.github/workflows/deploy-frontend.yml
-    with:
-      env_name: prod
-      ref: ${{ needs.prepare.outputs.source_sha }}
-      build_only: true
-      request_review: true
-      publish_mode: ${{ needs.prepare.outputs.publish_mode }}
-      expected_image: ${{ inputs.frontend_image }}
-    secrets: inherit
-
-  frontend-ready:
-    name: Review, Sync and Preflight Frontend
-    needs: [prepare, frontend-candidate]
-    if: vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca' && (inputs.targets == 'both' || inputs.targets == 'all' || inputs.targets == 'frontend')
-    uses: ./.github/workflows/deploy-frontend.yml
-    with:
-      env_name: prod
-      ref: ${{ needs.prepare.outputs.source_sha }}
-      expected_image: ${{ format('928112001319.dkr.ecr.us-east-1.amazonaws.com/botlearn-ai/botcord-frontend@{0}', needs.frontend-candidate.outputs.digest) }}
-      preflight_only: true
-      candidate_tag: ${{ needs.frontend-candidate.outputs.candidate_tag }}
-    secrets: inherit
-
   release-preflight:
     name: All Production Prerequisites Ready
-    needs: [prepare, frontend-candidate, frontend-ready]
+    needs: [prepare]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -135,19 +108,11 @@ jobs:
       - name: Fail closed before any production migration or rollout
         env:
           PREPARE: ${{ needs.prepare.result }}
-          TARGETS: ${{ inputs.targets }}
           PRODUCTION_CLUSTER: ${{ vars.BOTCORD_PRODUCTION_CLUSTER }}
-          CANDIDATE: ${{ needs.frontend-candidate.result }}
-          FRONTEND: ${{ needs.frontend-ready.result }}
         run: |
           set -euo pipefail
           test "$PREPARE" = success
-          if [ "$PRODUCTION_CLUSTER" = us-ouraca ]; then exit 0; fi
-          case "$TARGETS" in
-            frontend|both|all) test "$CANDIDATE" = success; test "$FRONTEND" = success ;;
-            backend|gateway-ingress) test "$CANDIDATE" = skipped; test "$FRONTEND" = skipped ;;
-            *) exit 1 ;;
-          esac
+          test "$PRODUCTION_CLUSTER" = us-ouraca
 
   # ── Production DB migrations (optional) ──────────────────────────────────────
   migrate-prod:
@@ -197,7 +162,7 @@ jobs:
   # ── Deploy frontend prod ─────────────────────────────────────────────────────
   deploy-frontend-prod:
     name: Deploy Frontend (prod)
-    needs: [prepare, release-preflight, frontend-candidate, migrate-prod]
+    needs: [prepare, release-preflight, migrate-prod]
     if: |
       always() &&
       needs.prepare.result == 'success' &&
@@ -209,7 +174,7 @@ jobs:
       env_name: prod
       publish_mode: ${{ needs.prepare.outputs.publish_mode }}
       ref: ${{ needs.prepare.outputs.source_sha }}
-      expected_image: ${{ vars.BOTCORD_PRODUCTION_CLUSTER != 'us-ouraca' && format('928112001319.dkr.ecr.us-east-1.amazonaws.com/botlearn-ai/botcord-frontend@{0}', needs.frontend-candidate.outputs.digest) || inputs.frontend_image }}
+      expected_image: ${{ inputs.frontend_image }}
     secrets: inherit
 
   # ── Deploy gateway-ingress prod ─────────────────────────────────────────────
@@ -364,8 +329,6 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - prepare
-      - frontend-candidate
-      - frontend-ready
       - release-preflight
       - migrate-prod
       - deploy-backend-prod
@@ -423,7 +386,6 @@ jobs:
               {"label": "部署分支", "value": "${{ needs.prepare.outputs.deploy_branch }}"},
               {"label": "操作", "value": "${{ needs.prepare.outputs.source_branch }} → ${{ needs.prepare.outputs.deploy_branch }} (prod)"},
               {"label": "触发者", "value": "${{ github.actor }}"},
-              {"label": "Frontend 评审与预检", "value": "${{ needs.frontend-ready.result }}"},
               {"label": "发布总预检", "value": "${{ needs.release-preflight.result }}"},
               {"label": "DB 迁移", "value": "${{ needs.migrate-prod.result }}"},
               {"label": "Backend 部署", "value": "${{ needs.deploy-backend-prod.result }}"},
