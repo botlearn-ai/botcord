@@ -190,6 +190,11 @@ jobs:
           esac
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(aws sts get-caller-identity --query Account --output text)" = 928112001319
+          caller_arn="$(aws sts get-caller-identity --query Arn --output text)"
+          case "$caller_arn" in
+            arn:aws:sts::928112001319:assumed-role/AmazonEC2DevOpsRole/*) ;;
+            *) echo "Unexpected US runner role; refusing candidate publication and EKS verification" >&2; exit 1 ;;
+          esac
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.workflow_sha }}

@@ -87,7 +87,8 @@ must be literal `true`/`false`. Test never falls back to production variables.
 Public browser configuration must match the reviewed runtime configuration;
 runtime env cannot repair a built frontend bundle.
 
-The runner requires read-only EKS access to `ouraca-gitops` OCIRepository,
+The build/verification job requires the shared US `AmazonEC2DevOpsRole` identity
+and checks the STS assumed-role ARN before publication. That role requires read-only EKS access to `ouraca-gitops` OCIRepository,
 `botcord-prod` / `botcord-test` Flux Kustomizations, Deployments and Pods, plus
 ECR build/push/read permissions in the fixed US account. Runtime secrets remain
 in environment SSM/External Secrets and are not read by these verification

@@ -158,6 +158,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('artifact.get("revision")', content)
         self.assertIn('org.opencontainers.image.revision', content)
         self.assertIn('kustomize.toolkit.fluxcd.io/name', content)
+        workflow = (ROOT / '.github/workflows/deploy-ouraca.yml').read_text()
+        self.assertIn('arn:aws:sts::928112001319:assumed-role/AmazonEC2DevOpsRole/*', workflow)
         self.assertNotIn('rollout restart', content)
 
 
