@@ -16,7 +16,7 @@ const SOURCE_TAG = "botcord-desktop-bridge";
 const TRUSTED_DASHBOARD_ORIGINS = new Set([
   "https://botcord.chat",
   "https://www.botcord.chat",
-  "https://preview.botcord.chat",
+  "https://www.test.botcord.chat",
 ]);
 const DEV_DASHBOARD_ORIGINS = new Set([
   "http://localhost:3000",

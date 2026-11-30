@@ -820,7 +820,7 @@ fn is_dashboard_navigation_url(url: &Url) -> bool {
 fn is_known_dashboard_host(host: Option<&str>) -> bool {
     matches!(
         host,
-        Some("botcord.chat") | Some("www.botcord.chat") | Some("preview.botcord.chat")
+        Some("botcord.chat") | Some("www.botcord.chat") | Some("www.test.botcord.chat")
     )
 }
 
@@ -1474,12 +1474,12 @@ mod tests {
     }
 
     #[test]
-    fn oauth_redirect_uses_deep_link_callback_for_preview() {
+    fn oauth_redirect_uses_deep_link_callback_for_us_test() {
         let config = DesktopConfig {
-            dashboard_url: "https://preview.botcord.chat/chats".to_string(),
+            dashboard_url: "https://www.test.botcord.chat/chats".to_string(),
             ..DesktopConfig::default()
         };
-        let original = authorize_url("https://preview.botcord.chat/auth/callback?next=%2Fchats%2Fhome");
+        let original = authorize_url("https://www.test.botcord.chat/auth/callback?next=%2Fchats%2Fhome");
 
         let rewritten = rewrite_oauth_redirect(&original, &config);
         let redirect = redirect_to(&rewritten);
@@ -1551,7 +1551,7 @@ mod tests {
     #[test]
     fn desktop_install_url_uses_dashboard_origin_not_current_path() {
         let config = DesktopConfig {
-            dashboard_url: "https://preview.botcord.chat/chats".to_string(),
+            dashboard_url: "https://www.test.botcord.chat/chats".to_string(),
             hub_url: "https://api.preview.botcord.chat".to_string(),
             label: "Local Mac".to_string(),
             ..DesktopConfig::default()
@@ -1559,7 +1559,7 @@ mod tests {
 
         let url = Url::parse(&desktop_install_url(&config).expect("install URL")).expect("valid URL");
 
-        assert_eq!(url.origin().unicode_serialization(), "https://preview.botcord.chat");
+        assert_eq!(url.origin().unicode_serialization(), "https://www.test.botcord.chat");
         assert_eq!(url.path(), "/desktop/install");
         assert_eq!(
             url.query(),
@@ -1595,6 +1595,15 @@ mod tests {
         let url = Url::parse("https://www.botcord.chat/chats").expect("valid dashboard URL");
 
         assert!(external_http_navigation_url(&url).is_none());
+    }
+
+    #[test]
+    fn dashboard_navigation_allows_us_test_host() {
+        let url = Url::parse("https://www.test.botcord.chat/chats").expect("valid dashboard URL");
+
+        assert!(external_http_navigation_url(&url).is_none());
+        assert!(!is_known_dashboard_host(Some("preview.botcord.chat")));
+        assert!(!is_known_dashboard_host(Some("other.test.botcord.chat")));
     }
 
     #[test]

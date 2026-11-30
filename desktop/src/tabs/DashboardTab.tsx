@@ -12,7 +12,7 @@ function normalizeUrl(raw: string): string {
   if (
     (url.hostname === "botcord.chat" ||
       url.hostname === "www.botcord.chat" ||
-      url.hostname === "preview.botcord.chat") &&
+      url.hostname === "www.test.botcord.chat") &&
     url.pathname === "/"
   ) {
     url.pathname = "/chats";
