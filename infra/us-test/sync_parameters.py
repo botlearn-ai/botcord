@@ -52,7 +52,18 @@ def validate_supabase_key(value, role):
         raise ValueError('Supabase key belongs to another project or role')
 
 
-def prepare(environment):
+def validate_redis_url(value):
+    url = urlsplit(value)
+    if (url.scheme != 'rediss'
+            or url.hostname != 'master.aibrary-test.zlu43y.use1.cache.amazonaws.com'
+            or url.port != 6379 or url.path != '/8'
+            or url.username != 'botcord-test' or not url.password
+            or url.query or url.fragment):
+        raise ValueError('US Test Redis must use its registered TLS identity and DB 8')
+    return value
+
+
+def prepare(environment, *, redis_url=None):
     database = preview_database(required(environment, 'PREVIEW_DATABASE_URL'))
     runtime = json.loads(required(environment, 'BOTCORD_US_TEST_RUNTIME_JSON'))
     if set(runtime) != {'SUPABASE_SERVICE_ROLE_KEY', 'JWT_SECRET', 'INTERNAL_API_SECRET', 'CLOUD_GATEWAY_INGRESS_SECRET', CONTROL_KEY}:
@@ -92,7 +103,6 @@ def prepare(environment):
             'FILE_STORAGE_BACKEND': 'supabase',
             'SUPABASE_STORAGE_BUCKET': 'botcord_upload', 'BETA_GATE_ENABLED': 'false',
             'FRONTEND_BASE_URL': public['BOTCORD_APP_URL'], 'HUB_PUBLIC_BASE_URL': public['BOTCORD_HUB_BASE_URL'],
-            'BOTCORD_REDIS_URL': 'redis://botcord-redis:6379/0',
             'BOTCORD_SCHEMA_AUTO_CREATE': 'false', 'BOTCORD_BACKGROUND_TASKS_ENABLED': 'false',
             'CLOUD_AGENT_FEATURE_ENABLED': 'false',
             'CLOUD_GATEWAY_INGRESS_BASE_URL': 'http://botcord-gateway-ingress:9101',
@@ -107,6 +117,8 @@ def prepare(environment):
             'BOTCORD_INGRESS_SETUP_HOST': '0.0.0.0', 'BOTCORD_INGRESS_SETUP_PORT': '9101',
         },
     }
+    if redis_url is not None:
+        values['botcord-backend']['BOTCORD_REDIS_URL'] = validate_redis_url(redis_url)
     result = {}
     for service, fields in values.items():
         for kind in ('configs', 'secrets'):
@@ -120,6 +132,15 @@ def reconcile(sts, ssm, values, *, add_missing_control_key=False, migrate_previe
         raise ValueError('Unexpected AWS account or SSM region')
     response = ssm.get_parameters(Names=list(values), WithDecryption=True)
     existing = {item['Name']: item for item in response['Parameters']}
+    # Redis credentials are provisioned in SSM by the environment owner. Preserve
+    # the current approved binding without adding a second GitHub secret source.
+    backend = '/botcord/test/botcord-backend/secrets'
+    values = {name: dict(fields) for name, fields in values.items()}
+    if 'BOTCORD_REDIS_URL' not in values[backend]:
+        if backend not in existing or existing[backend]['Type'] != 'SecureString':
+            raise ValueError('US Test Redis binding must be provisioned before parameter sync')
+        values[backend]['BOTCORD_REDIS_URL'] = json.loads(existing[backend]['Value']).get('BOTCORD_REDIS_URL', '')
+    validate_redis_url(values[backend]['BOTCORD_REDIS_URL'])
     # Check every conflict before any write. Repairs permit only the registered
     # missing control seed or exact legacy-to-shared preview URL transition.
     repair = set()

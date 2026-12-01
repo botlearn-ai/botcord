@@ -16,6 +16,13 @@ def key(role, ref=MODULE.TEST_REF):
     return 'fixture.' + payload + '.fixture'
 
 
+REDIS_URL = 'rediss://botcord-test:fixture@master.aibrary-test.zlu43y.use1.cache.amazonaws.com:6379/8'
+
+
+def prepare_fixture(source):
+    return MODULE.prepare(source, redis_url=REDIS_URL)
+
+
 def environment():
     return {'PREVIEW_DATABASE_URL': 'postgresql://postgres.fixture:fixture@db.' + MODULE.TEST_REF + '.supabase.co:5432/postgres',
             'BOTCORD_US_TEST_RUNTIME_JSON': json.dumps({'SUPABASE_SERVICE_ROLE_KEY': key('service_role'), 'JWT_SECRET': 'fixture-jwt', 'INTERNAL_API_SECRET': 'fixture-internal', 'CLOUD_GATEWAY_INGRESS_SECRET': 'fixture-gateway', 'BOTCORD_HUB_CONTROL_PRIVATE_KEY': base64.b64encode(b'x' * 32).decode()}),
@@ -26,8 +33,38 @@ def environment():
 
 
 class TestUSParameters(unittest.TestCase):
+    def test_redis_binding_comes_from_ssm_and_rejects_wrong_targets(self):
+        desired = MODULE.prepare(environment())
+        state = {path: {'Name': path, 'Type': 'SecureString', 'Value': json.dumps(fields)}
+                 for path, fields in prepare_fixture(environment()).items()}
+        class SSM:
+            meta = SimpleNamespace(region_name='us-east-1')
+            def get_parameters(self, **kwargs):
+                return {'Parameters': list(state.values())}
+            def put_parameter(self, **kwargs):
+                raise AssertionError('Equal SSM binding must not be rewritten')
+        sts = SimpleNamespace(get_caller_identity=lambda: {'Account': MODULE.ACCOUNT})
+        MODULE.reconcile(sts, SSM(), desired)
+        self.assertNotIn('BOTCORD_REDIS_URL', desired['/botcord/test/botcord-backend/secrets'])
+        for bad in (REDIS_URL.replace('rediss:', 'redis:'),
+                    REDIS_URL.replace('aibrary-test.', 'aibrary-cache-prod.'),
+                    REDIS_URL.replace('/8', '/0'), REDIS_URL.replace(':6379', ':6380'),
+                    REDIS_URL.replace('botcord-test:', 'admin:'),
+                    REDIS_URL.replace(':fixture@', ':@'), REDIS_URL + '?db=0',
+                    REDIS_URL + '#fragment', 'redis://botcord-redis:6379/0'):
+            state['/botcord/test/botcord-backend/secrets']['Value'] = json.dumps({
+                **prepare_fixture(environment())['/botcord/test/botcord-backend/secrets'],
+                'BOTCORD_REDIS_URL': bad,
+            })
+            with self.subTest(binding=bad):
+                with self.assertRaises(ValueError):
+                    MODULE.reconcile(sts, SSM(), desired)
+        state.clear()
+        with self.assertRaisesRegex(ValueError, 'provisioned'):
+            MODULE.reconcile(sts, SSM(), desired)
+
     def test_only_approved_project_and_private_db_are_accepted(self):
-        values = MODULE.prepare(environment())
+        values = prepare_fixture(environment())
         self.assertEqual(len(values), 6)
         self.assertTrue(values['/botcord/test/botcord-backend/secrets']['DATABASE_URL'].startswith('postgresql+asyncpg://'))
         self.assertTrue(values['/botcord/test/botcord-backend/configs']['SUPABASE_JWT_JWKS_URL'].endswith('/auth/v1/.well-known/jwks.json'))
@@ -39,7 +76,7 @@ class TestUSParameters(unittest.TestCase):
         source = environment()
         source['PREVIEW_DATABASE_URL'] = source['PREVIEW_DATABASE_URL'].replace(MODULE.TEST_REF, 'production')
         with self.assertRaisesRegex(ValueError, 'approved Test project'):
-            MODULE.prepare(source)
+            prepare_fixture(source)
         with self.assertRaises(ValueError):
             MODULE.preview_database('postgresql://postgres:fixture@localhost/postgres?project=' + MODULE.TEST_REF)
 
@@ -47,11 +84,11 @@ class TestUSParameters(unittest.TestCase):
         source = environment()
         source['BOTCORD_SUPABASE_ANON_KEY'] = key('anon', 'wrong-project')
         with self.assertRaisesRegex(ValueError, 'another project'):
-            MODULE.prepare(source)
+            prepare_fixture(source)
         source = environment()
         source['PREVIEW_DATABASE_URL'] = ''
         with self.assertRaisesRegex(ValueError, 'Missing required input'):
-            MODULE.prepare(source)
+            prepare_fixture(source)
 
     def test_create_only_and_equal_value_rerun(self):
         state = {}
@@ -69,18 +106,18 @@ class TestUSParameters(unittest.TestCase):
                 assert kwargs['Type'] == 'SecureString'
         sts = SimpleNamespace(get_caller_identity=lambda: {'Account': MODULE.ACCOUNT})
         ssm = SSM()
-        prepared = MODULE.prepare(environment())
+        prepared = prepare_fixture(environment())
         MODULE.reconcile(sts, ssm, prepared)
         MODULE.reconcile(sts, ssm, prepared)
         self.assertEqual(len(writes), 6)
-        changed = MODULE.prepare(environment())
+        changed = prepare_fixture(environment())
         changed['/botcord/test/botcord-backend/secrets']['JWT_SECRET'] = 'changed'
         with self.assertRaisesRegex(ValueError, 'conflicts'):
             MODULE.reconcile(sts, ssm, changed)
         self.assertEqual(len(writes), 6)
 
     def test_explicit_control_key_repair_cannot_change_existing_credentials(self):
-        prepared = MODULE.prepare(environment())
+        prepared = prepare_fixture(environment())
         name = '/botcord/test/botcord-backend/secrets'
         old = dict(prepared[name])
         old.pop(MODULE.CONTROL_KEY)
@@ -110,7 +147,7 @@ class TestUSParameters(unittest.TestCase):
     def test_registered_endpoint_pairs_reject_cross_environment_or_ambiguous_urls(self):
         source = environment()
         source['BOTCORD_APP_URL'], source['BOTCORD_HUB_BASE_URL'] = MODULE.SHARED_ENDPOINTS
-        MODULE.prepare(source)
+        prepare_fixture(source)
         for app, hub in (
             (MODULE.LEGACY_ENDPOINTS[0], MODULE.SHARED_ENDPOINTS[1]),
             (MODULE.SHARED_ENDPOINTS[0], MODULE.LEGACY_ENDPOINTS[1]),
@@ -125,13 +162,13 @@ class TestUSParameters(unittest.TestCase):
             with self.subTest(app=app, hub=hub):
                 source['BOTCORD_APP_URL'], source['BOTCORD_HUB_BASE_URL'] = app, hub
                 with self.assertRaisesRegex(ValueError, 'registered Web and Hub pair'):
-                    MODULE.prepare(source)
+                    prepare_fixture(source)
 
     def test_explicit_endpoint_migration_updates_only_two_configs_and_is_retryable(self):
-        old = MODULE.prepare(environment())
+        old = prepare_fixture(environment())
         source = environment()
         source['BOTCORD_APP_URL'], source['BOTCORD_HUB_BASE_URL'] = MODULE.SHARED_ENDPOINTS
-        desired = MODULE.prepare(source)
+        desired = prepare_fixture(source)
         state = {name: {'Name': name, 'Type': 'SecureString', 'Value': json.dumps(fields)}
                  for name, fields in old.items()}
         writes = []
@@ -166,8 +203,8 @@ class TestUSParameters(unittest.TestCase):
     def test_endpoint_migration_checks_all_conflicts_before_writing(self):
         source = environment()
         source['BOTCORD_APP_URL'], source['BOTCORD_HUB_BASE_URL'] = MODULE.SHARED_ENDPOINTS
-        desired = MODULE.prepare(source)
-        original = MODULE.prepare(environment())
+        desired = prepare_fixture(source)
+        original = prepare_fixture(environment())
         for name, field, bad_value in (
             ('/botcord/test/botcord-backend/secrets', 'JWT_SECRET', 'unexpected'),
             ('/botcord/test/botcord-backend/configs', 'BOTCORD_BACKGROUND_TASKS_ENABLED', 'true'),
@@ -196,7 +233,7 @@ class TestUSParameters(unittest.TestCase):
                 raise AssertionError('Region gate must precede parameter access')
         sts = SimpleNamespace(get_caller_identity=lambda: {'Account': MODULE.ACCOUNT})
         with self.assertRaisesRegex(ValueError, 'Unexpected AWS'):
-            MODULE.reconcile(sts, SSM(), MODULE.prepare(environment()))
+            MODULE.reconcile(sts, SSM(), prepare_fixture(environment()))
 
 
 if __name__ == '__main__':

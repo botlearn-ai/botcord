@@ -14,7 +14,16 @@ in AWS account `928112001319`, region `us-east-1`; it has no cluster, database,
 production SSM or Supabase management permission. Its reviewed template is in
 DevOps `cloud/botcord-frontend/test-us/parameter-sync-identity.yaml`.
 
-Inputs remain in GitHub's existing secret stores:
+US Test Hub uses `aibrary-test` DB 8 over TLS, with username `botcord-test`.
+The environment owner provisions `BOTCORD_REDIS_URL` in the existing SSM
+`/botcord/test/botcord-backend/secrets` document. Parameter sync reads and preserves
+that value in memory and validates the exact primary host, port 6379, DB 8,
+username, password presence and TLS scheme. The binding must exist before sync;
+legacy in-cluster Redis and production hosts are rejected. Credential rotation
+uses this SSM source. The reviewed DevOps Deployment owns the environment-specific
+`OWNER_CHAT_FANOUT_CHANNEL` value because logical Redis DBs share Pub/Sub channels.
+
+Other inputs remain in GitHub's existing secret stores:
 
 - Repository `PREVIEW_DATABASE_URL` remains unchanged and is consumed directly.
 - USTest `BOTCORD_US_TEST_RUNTIME_JSON` contains the existing Test project's
