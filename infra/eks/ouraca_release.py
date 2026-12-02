@@ -196,6 +196,7 @@ def wait(args):
     deadline = time.monotonic() + args.timeout
     namespace = f"botcord-{args.environment}"
     deployment = f"botcord-{args.component}"
+    expected_owners = (namespace, f"{deployment}-{args.environment}")
     while time.monotonic() < deadline:
         observed = observe_runtime(args.environment, args.component)
         source = observed["source"]
@@ -212,7 +213,7 @@ def wait(args):
             dep = observed["deployment"]
             pods = observed["pods"]
             owner = dep["metadata"].get("labels", {})
-            if (owner.get("kustomize.toolkit.fluxcd.io/name") == namespace
+            if (owner.get("kustomize.toolkit.fluxcd.io/name") in expected_owners
                     and owner.get("kustomize.toolkit.fluxcd.io/namespace") == "flux-system"
                     and verify_runtime(dep, pods, args.image)):
                 print(f"Reviewed DevOps {git_revision}; signed Flux {artifact['revision']}; {namespace}/{deployment} ready at {args.image}")
