@@ -20,14 +20,14 @@ IMAGE = release.REGISTRY + '/botlearn-ai/botcord-backend@sha256:' + 'b' * 64
 
 
 class RuntimeTests(unittest.TestCase):
-    def state(self):
+    def state(self, image=IMAGE):
         deployment = {
             'metadata': {'generation': 2},
-            'spec': {'replicas': 1, 'template': {'spec': {'containers': [{'name': 'hub', 'image': IMAGE}]}}},
+            'spec': {'replicas': 1, 'template': {'spec': {'containers': [{'name': 'hub', 'image': image}]}}},
             'status': {'observedGeneration': 2, 'replicas': 1, 'updatedReplicas': 1, 'readyReplicas': 1, 'availableReplicas': 1},
         }
-        pods = {'items': [{'metadata': {}, 'spec': {'containers': [{'name': 'hub', 'image': IMAGE}]},
-                           'status': {'containerStatuses': [{'name': 'hub', 'ready': True, 'imageID': IMAGE}]}}]}
+        pods = {'items': [{'metadata': {}, 'spec': {'containers': [{'name': 'hub', 'image': image}]},
+                           'status': {'containerStatuses': [{'name': 'hub', 'ready': True, 'imageID': image}]}}]}
         return deployment, pods
 
     def test_ready_counts_and_runtime_digest_are_required(self):
@@ -73,10 +73,10 @@ class RuntimeTests(unittest.TestCase):
 
 
 class ObserverTests(unittest.TestCase):
-    def observed(self):
-        deployment, pods = RuntimeTests.state(self)
+    def observed(self, owner='botcord-test', image=IMAGE):
+        deployment, pods = RuntimeTests.state(self, image)
         deployment['metadata']['labels'] = {
-            'kustomize.toolkit.fluxcd.io/name': 'botcord-test',
+            'kustomize.toolkit.fluxcd.io/name': owner,
             'kustomize.toolkit.fluxcd.io/namespace': 'flux-system',
         }
         revision = 'sha256:' + 'c' * 64
@@ -128,9 +128,23 @@ class ObserverTests(unittest.TestCase):
                     release.observe_runtime('test', 'backend')
                 self.assertNotIn('private diagnostic', str(raised.exception))
 
+    def test_wait_accepts_product_and_component_owners_in_each_environment(self):
+        for env in ('test', 'prod'):
+            for component in release.COMPONENTS:
+                image = IMAGE.replace('botcord-backend@', f'botcord-{component}@')
+                args = argparse.Namespace(environment=env, component=component, image=image, timeout=1)
+                for owner in (f'botcord-{env}', f'botcord-{component}-{env}'):
+                    observed = self.observed(owner, image)
+                    with self.subTest(env=env, component=component, owner=owner), patch.object(
+                        release, 'observe_runtime', return_value=observed
+                    ), patch.object(release.time, 'monotonic', side_effect=[0, 0, 2]), patch.object(
+                        release.time, 'sleep'
+                    ):
+                        release.wait(args)
+
     def test_wait_still_requires_signed_flux_and_actual_runtime_identity(self):
         args = argparse.Namespace(environment='test', component='backend', image=IMAGE, timeout=1)
-        valid = self.observed()
+        valid = self.observed('botcord-backend-test')
         with patch.object(release, 'observe_runtime', return_value=valid):
             release.wait(args)
         changes = [
@@ -138,7 +152,12 @@ class ObserverTests(unittest.TestCase):
             ('source', ('status', 'observedGeneration'), 0),
             ('source', ('status', 'artifact', 'metadata', 'org.opencontainers.image.revision'), 'unreviewed'),
             ('flux', ('status', 'lastAppliedRevision'), 'stale'),
-            ('deployment', ('metadata', 'labels', 'kustomize.toolkit.fluxcd.io/name'), 'other'),
+            ('deployment', ('metadata', 'labels', 'kustomize.toolkit.fluxcd.io/name'), 'botcord-prod'),
+            ('deployment', ('metadata', 'labels', 'kustomize.toolkit.fluxcd.io/name'), 'botcord-backend-prod'),
+            ('deployment', ('metadata', 'labels', 'kustomize.toolkit.fluxcd.io/name'), 'botcord-frontend-test'),
+            ('deployment', ('metadata', 'labels', 'kustomize.toolkit.fluxcd.io/name'), 'botcord-common-test'),
+            ('deployment', ('metadata', 'labels', 'kustomize.toolkit.fluxcd.io/namespace'), 'botcord-test'),
+            ('deployment', ('metadata', 'labels'), {}),
             ('deployment', ('status', 'readyReplicas'), 0),
             ('deployment', ('spec', 'template', 'spec', 'containers'), [{'name': 'hub', 'image': IMAGE + '0'}]),
             ('pods', ('items',), []),

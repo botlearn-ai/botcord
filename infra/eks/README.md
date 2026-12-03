@@ -114,7 +114,9 @@ only registered environment/component pairs and returns the fixed
 `source`, `flux`, `deployment`, and `pods` observations with unrelated fields
 removed. The application still verifies the signed OCI source, exact Flux
 revision, ownership, replica counts, immutable deployment image and actual Pod
-imageIDs before completing a release. Function errors and malformed responses
+imageIDs before completing a release. The Deployment owner must be in
+`flux-system` and match either `botcord-<environment>` or the requested
+`botcord-<component>-<environment>`. Function errors and malformed responses
 fail closed. No kubeconfig, SSH hop or EKS public CIDR change is required.
 No extra cross-repository credential is required.
 
