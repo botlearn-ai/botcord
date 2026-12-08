@@ -17,7 +17,7 @@ import tempfile
 import time
 
 CONTEXT = "arn:aws:eks:us-east-1:928112001319:cluster/aibrary"
-REPO = "928112001319.dkr.ecr.us-east-1.amazonaws.com/botlearn-ai/botcord-backend"
+REPO = "928112001319.dkr.ecr.us-east-1.amazonaws.com/botcord/botcord-backend"
 DEVOPS = Path("/www/devops")
 SERVICE = "botcord-backend"
 GATE = Path(__file__).with_name("conversation_release_gate.py").resolve()

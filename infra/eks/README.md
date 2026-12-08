@@ -183,3 +183,6 @@ permissions from the storage cutover owner's private baseline; report counts
 and comparison booleans only. Check formal-domain static assets and CloudFront
 cache policy/response headers separately. Password/session/BFF checks do not
 prove a third-party Google or email PKCE callback.
+
+美国 ECR 仓库为 `botcord/botcord-{backend,frontend,gateway-ingress}`。
+生产与 Test 沿用独立标签和摘要发布，GitHub 源仓库仍为 `botlearn-ai/botcord`。

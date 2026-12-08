@@ -108,7 +108,7 @@ jobs:
           platforms: linux/arm64
           push: true
           provenance: false
-          tags: ${{ env.ECR_REGISTRY }}/botlearn-ai/botcord-backend:${{ env.IMAGE_TAG }}
+          tags: ${{ env.ECR_REGISTRY }}/botcord/botcord-backend:${{ env.IMAGE_TAG }}
           labels: org.opencontainers.image.revision=${{ steps.source.outputs.source_sha }}
 
       - name: Build and push gateway ingress
@@ -120,7 +120,7 @@ jobs:
           platforms: linux/arm64
           push: true
           provenance: false
-          tags: ${{ env.ECR_REGISTRY }}/botlearn-ai/botcord-gateway-ingress:${{ env.IMAGE_TAG }}
+          tags: ${{ env.ECR_REGISTRY }}/botcord/botcord-gateway-ingress:${{ env.IMAGE_TAG }}
           labels: org.opencontainers.image.revision=${{ steps.source.outputs.source_sha }}
 
       - name: Build and push frontend
@@ -132,7 +132,7 @@ jobs:
           platforms: linux/arm64
           push: true
           provenance: false
-          tags: ${{ env.ECR_REGISTRY }}/botlearn-ai/botcord-frontend:${{ env.IMAGE_TAG }}
+          tags: ${{ env.ECR_REGISTRY }}/botcord/botcord-frontend:${{ env.IMAGE_TAG }}
           labels: org.opencontainers.image.revision=${{ steps.source.outputs.source_sha }}
           build-args: |
             NEXT_PUBLIC_APP_URL=${{ env.FRONTEND_URL }}
@@ -151,9 +151,9 @@ jobs:
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           done
           {
-            echo "BACKEND_IMAGE=$ECR_REGISTRY/botlearn-ai/botcord-backend@$BACKEND_DIGEST"
-            echo "FRONTEND_IMAGE=$ECR_REGISTRY/botlearn-ai/botcord-frontend@$FRONTEND_DIGEST"
-            echo "GATEWAY_IMAGE=$ECR_REGISTRY/botlearn-ai/botcord-gateway-ingress@$GATEWAY_DIGEST"
+            echo "BACKEND_IMAGE=$ECR_REGISTRY/botcord/botcord-backend@$BACKEND_DIGEST"
+            echo "FRONTEND_IMAGE=$ECR_REGISTRY/botcord/botcord-frontend@$FRONTEND_DIGEST"
+            echo "GATEWAY_IMAGE=$ECR_REGISTRY/botcord/botcord-gateway-ingress@$GATEWAY_DIGEST"
           } >> "$GITHUB_ENV"
 
       # The requested source may be a PR commit. Deployment orchestration is

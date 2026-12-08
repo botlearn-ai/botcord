@@ -62,7 +62,7 @@ jobs:
             test "$RELEASE_ENVIRONMENT" = test
             test "$RUN_MIGRATIONS" = false
             test "$RELEASE_MODE" = normal
-            [[ "$VERIFY_IMAGE" =~ ^928112001319[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/botlearn-ai/botcord-${RELEASE_COMPONENT}@sha256:[0-9a-f]{64}$ ]] || { echo "Verification requires the exact reviewed Test component digest" >&2; exit 1; }
+            [[ "$VERIFY_IMAGE" =~ ^928112001319[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/botcord/botcord-${RELEASE_COMPONENT}@sha256:[0-9a-f]{64}$ ]] || { echo "Verification requires the exact reviewed Test component digest" >&2; exit 1; }
           fi
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           case "$RELEASE_COMPONENT" in frontend|backend|gateway-ingress) ;; *) exit 1;; esac
@@ -213,7 +213,7 @@ jobs:
             test "$RELEASE_ENVIRONMENT" = test
             test "$RUN_MIGRATIONS" = false
             test "$RELEASE_MODE" = normal
-            [[ "$VERIFY_IMAGE" =~ ^928112001319[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/botlearn-ai/botcord-${RELEASE_COMPONENT}@sha256:[0-9a-f]{64}$ ]] || { echo "Verification requires the exact reviewed Test component digest" >&2; exit 1; }
+            [[ "$VERIFY_IMAGE" =~ ^928112001319[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/botcord/botcord-${RELEASE_COMPONENT}@sha256:[0-9a-f]{64}$ ]] || { echo "Verification requires the exact reviewed Test component digest" >&2; exit 1; }
           fi
           case "$RELEASE_COMPONENT" in frontend|backend|gateway-ingress) ;; *) exit 1;; esac
           case "$RELEASE_ENVIRONMENT" in
@@ -340,6 +340,6 @@ jobs:
             EXPECTED_IMAGE="$VERIFY_IMAGE"
           else
             [[ "$CANDIDATE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Missing exact candidate digest" >&2; exit 1; }
-            EXPECTED_IMAGE="928112001319.dkr.ecr.us-east-1.amazonaws.com/botlearn-ai/botcord-$RELEASE_COMPONENT@$CANDIDATE_DIGEST"
+            EXPECTED_IMAGE="928112001319.dkr.ecr.us-east-1.amazonaws.com/botcord/botcord-$RELEASE_COMPONENT@$CANDIDATE_DIGEST"
           fi
           python3 infra/eks/ouraca_release.py wait --component "$RELEASE_COMPONENT" --environment "$RELEASE_ENVIRONMENT" --image "$EXPECTED_IMAGE"
