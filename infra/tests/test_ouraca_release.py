@@ -16,7 +16,7 @@ SPEC = importlib.util.spec_from_file_location('ouraca_release', ROOT / 'infra/ek
 release = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(release)
 SHA = 'a' * 40
-IMAGE = release.REGISTRY + '/botlearn-ai/botcord-backend@sha256:' + 'b' * 64
+IMAGE = release.REGISTRY + '/botcord/botcord-backend@sha256:' + 'b' * 64
 
 
 class RuntimeTests(unittest.TestCase):
@@ -391,3 +391,12 @@ class WorkflowTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class RepositoryNamespaceTests(unittest.TestCase):
+    def test_components_reject_legacy_namespace_before_registry_access(self):
+        for component in ('backend', 'frontend', 'gateway-ingress'):
+            image = release.REGISTRY + f'/botlearn-ai/botcord-{component}@sha256:' + 'b' * 64
+            with patch.object(release, 'run') as command:
+                with self.assertRaisesRegex(ValueError, 'fixed US registry'):
+                    release.validate_image(component, image, SHA)
+                command.assert_not_called()

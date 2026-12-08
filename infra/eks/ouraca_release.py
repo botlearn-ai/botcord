@@ -24,7 +24,7 @@ def aws(*args: str):
 
 
 def validate_image(component, image, sha, marker_run=None):
-    repository = f"{REGISTRY}/botlearn-ai/botcord-{component}"
+    repository = f"{REGISTRY}/botcord/botcord-{component}"
     if not image.startswith(repository + "@") or not DIGEST.fullmatch(image.split("@")[-1]):
         raise ValueError("expected immutable component image in the fixed US registry")
     run("docker", "pull", image)
@@ -58,7 +58,7 @@ def candidate(args):
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("invalid source commit")
     run_id = os.environ["GITHUB_RUN_ID"]
-    repository = f"botlearn-ai/botcord-{args.component}"
+    repository = f"botcord/botcord-{args.component}"
     image_repository = f"{REGISTRY}/{repository}"
     tag = marker(args.environment, args.mode, sha, run_id)
     record = None

@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 
 REGION = "us-east-1"
 ACCOUNT = "928112001319"
-REPOSITORY = "botlearn-ai/botcord-frontend"
+REPOSITORY = "botcord/botcord-frontend"
 PREFIX = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/{REPOSITORY}"
 ROOT = Path("/www/devops")
 MANIFEST = Path("eks/us-aibrary/prod/botcord-frontend/k8s.yaml")

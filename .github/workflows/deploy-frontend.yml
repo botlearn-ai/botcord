@@ -78,7 +78,7 @@ concurrency:
 env:
   AWS_REGION: us-east-1
   ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }}
-  IMAGE_REPOSITORY: botlearn-ai/botcord-frontend
+  IMAGE_REPOSITORY: botcord/botcord-frontend
 
 jobs:
   build-candidate:
