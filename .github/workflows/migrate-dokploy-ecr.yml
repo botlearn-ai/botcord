@@ -1,0 +1,57 @@
+name: Migrate current Dokploy ECR repositories
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Current immutable Dokploy source SHA
+        type: string
+        required: true
+      backend_digest:
+        type: string
+        required: true
+      frontend_digest:
+        type: string
+        required: true
+      gateway_digest:
+        type: string
+        required: true
+permissions:
+  contents: write
+  id-token: write
+concurrency:
+  group: botcord-dokploy-test
+  cancel-in-progress: false
+jobs:
+  migrate:
+    runs-on: ubuntu-24.04-arm
+    environment: DokployTest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require reviewed main control
+        run: test "$GITHUB_REF" = refs/heads/main
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: arn:aws:iam::928112001319:role/botcord-github-dokploy-test
+          aws-region: us-east-1
+          allowed-account-ids: '928112001319'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm install --global @dokploy/cli@0.30.6
+      - name: Deploy identical digests from new repositories
+        env:
+          DOKPLOY_URL: ${{ vars.DOKPLOY_URL }}
+          DOKPLOY_AUTH_TOKEN: ${{ secrets.DOKPLOY_AUTH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          BACKEND_DIGEST: ${{ inputs.backend_digest }}
+          FRONTEND_DIGEST: ${{ inputs.frontend_digest }}
+          GATEWAY_DIGEST: ${{ inputs.gateway_digest }}
+        run: |
+          python3 infra/dokploy/migrate_ecr.py --sha "$SOURCE_SHA" \
+            --backend-digest "$BACKEND_DIGEST" \
+            --frontend-digest "$FRONTEND_DIGEST" \
+            --gateway-digest "$GATEWAY_DIGEST"
