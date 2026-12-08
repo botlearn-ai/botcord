@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Move the current Dokploy images to the reviewed ECR namespace."""
 import argparse
+import re
 import subprocess
 
 import deploy
@@ -14,8 +15,9 @@ def verify_current(resource, current, source_sha, digest):
         raise deploy.DeploymentError("Dokploy source changed before repository migration")
     old = f"{REGISTRY}/botlearn-ai/botcord-{resource.name if resource.name != 'gateway' else 'gateway-ingress'}@{digest}"
     new = old.replace("/botlearn-ai/", "/botcord/")
+    pattern = re.compile(rf"^\s*(?:export\s+)?{re.escape(resource.image_key)}\s*=")
     entries = [entry for entry in (current.get("env") or "").splitlines()
-               if entry.split("=", 1)[0] == resource.image_key]
+               if pattern.match(entry)]
     if len(entries) != 1 or entries[0] not in (f"{resource.image_key}={old}", f"{resource.image_key}={new}"):
         raise deploy.DeploymentError("Dokploy image differs from the selected migration digest")
 

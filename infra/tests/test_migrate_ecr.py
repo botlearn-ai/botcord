@@ -29,6 +29,9 @@ class MigrationPreflightTests(unittest.TestCase):
                 current["env"] += "\n" + old
                 with self.assertRaises(migration.deploy.DeploymentError):
                     migration.verify_current(resource, current, sha, digest)
+                current["env"] = old + "\nexport " + old
+                with self.assertRaises(migration.deploy.DeploymentError):
+                    migration.verify_current(resource, current, sha, digest)
                 current["env"] = old
                 with self.assertRaises(migration.deploy.DeploymentError):
                     migration.verify_current(resource, current, "c" * 40, digest)
