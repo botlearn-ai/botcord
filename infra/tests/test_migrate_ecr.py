@@ -23,6 +23,13 @@ class MigrationPreflightTests(unittest.TestCase):
             }
             with patch.object(migration.deploy, "validate_identity"):
                 migration.verify_current(resource, current, sha, digest)
+                old = current["env"]
+                current["env"] = old.replace("/botlearn-ai/", "/botcord/")
+                migration.verify_current(resource, current, sha, digest)
+                current["env"] += "\n" + old
+                with self.assertRaises(migration.deploy.DeploymentError):
+                    migration.verify_current(resource, current, sha, digest)
+                current["env"] = old
                 with self.assertRaises(migration.deploy.DeploymentError):
                     migration.verify_current(resource, current, "c" * 40, digest)
                 with self.assertRaises(migration.deploy.DeploymentError):

@@ -13,8 +13,10 @@ def verify_current(resource, current, source_sha, digest):
     if current.get("branch") != deploy.compose_ref(source_sha):
         raise deploy.DeploymentError("Dokploy source changed before repository migration")
     old = f"{REGISTRY}/botlearn-ai/botcord-{resource.name if resource.name != 'gateway' else 'gateway-ingress'}@{digest}"
-    entries = (current.get("env") or "").splitlines()
-    if entries.count(f"{resource.image_key}={old}") != 1:
+    new = old.replace("/botlearn-ai/", "/botcord/")
+    entries = [entry for entry in (current.get("env") or "").splitlines()
+               if entry.split("=", 1)[0] == resource.image_key]
+    if len(entries) != 1 or entries[0] not in (f"{resource.image_key}={old}", f"{resource.image_key}={new}"):
         raise deploy.DeploymentError("Dokploy image differs from the selected migration digest")
 
 
@@ -25,6 +27,9 @@ def main():
         parser.add_argument(f"--{component}-digest", required=True)
     args = parser.parse_args()
     io = deploy.IO()
+    ref = deploy.compose_ref(args.sha)
+    endpoint = f"repos/{deploy.OWNER}/{deploy.REPOSITORY}/git/ref/tags/{ref}"
+    deploy._verify_tag(io.gh(["api", endpoint]), args.sha)
     images = {}
     for resource in deploy.RESOURCES:
         digest = getattr(args, f"{resource.name}_digest")

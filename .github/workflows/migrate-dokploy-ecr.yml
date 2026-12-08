@@ -16,7 +16,7 @@ on:
         type: string
         required: true
 permissions:
-  contents: write
+  contents: read
   id-token: write
 concurrency:
   group: botcord-dokploy-test
