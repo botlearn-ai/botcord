@@ -369,6 +369,18 @@ def build_contact_event(
     )
 
 
+_REALTIME_SEND = text("select realtime.send(cast(:payload as jsonb), :event, :topic, true)")
+_PRESENCE_BATCH_SIZE = 100
+
+
+def _realtime_params(event: dict[str, Any]) -> dict[str, str]:
+    return {
+        "payload": json.dumps(event),
+        "event": event["type"],
+        "topic": build_agent_realtime_topic(event["agent_id"]),
+    }
+
+
 async def _publish_agent_realtime_event(
     db: AsyncSession | AsyncConnection,
     event: dict[str, Any],
@@ -377,16 +389,7 @@ async def _publish_agent_realtime_event(
                                 delivery_id=event.get("hub_msg_id")) as diagnostic:
         try:
             with send_diagnostics.stage("publish.execute"):
-                await db.execute(
-                    text(
-                        "select realtime.send(cast(:payload as jsonb), :event, :topic, true)"
-                    ),
-                    {
-                        "payload": json.dumps(event),
-                        "event": event["type"],
-                        "topic": build_agent_realtime_topic(event["agent_id"]),
-                    },
-                )
+                await db.execute(_REALTIME_SEND, _realtime_params(event))
             with send_diagnostics.stage("publish.commit"):
                 await db.commit()
         except Exception as exc:
@@ -407,6 +410,28 @@ async def _publish_ephemeral_agent_realtime_event(event: dict[str, Any]) -> None
     # separate from application writes and their ORM projection hooks.
     async with engine.connect() as connection:
         await _publish_agent_realtime_event(connection, event)
+
+
+async def _publish_presence_batch(events: list[dict[str, Any]]) -> None:
+    """Publish private events in one Core transaction, isolating failed targets."""
+    async with engine.connect() as connection:
+        try:
+            await connection.execute(_REALTIME_SEND, [_realtime_params(event) for event in events])
+        except Exception as exc:
+            await connection.rollback()
+            logger.warning("presence batch rolled back size=%d err=%s", len(events), type(exc).__name__)
+        else:
+            # An error here can mean the commit succeeded but its reply was lost.
+            # Never replay a batch after a commit attempt.
+            await connection.commit()
+            return
+
+    # Release the batch connection before falling back to independent transactions.
+    for event in events:
+        try:
+            await _publish_ephemeral_agent_realtime_event(event)
+        except Exception as exc:
+            logger.warning("presence publish failed target=%s err=%s", event["agent_id"], exc)
 
 
 async def _collect_presence_observers(
@@ -476,7 +501,8 @@ async def broadcast_status_changed(snapshot) -> None:
         targets = observers | {subject}
         if owner_hu_id:
             targets.add(owner_hu_id)
-        for target in targets:
+        batch = []
+        for index, target in enumerate(targets, start=1):
             is_owner = target == subject or (
                 owner_hu_id is not None and target == owner_hu_id
             )
@@ -491,13 +517,17 @@ async def broadcast_status_changed(snapshot) -> None:
                 },
                 created_at=event_time,
             )
+            batch.append(event)
+            if len(batch) < _PRESENCE_BATCH_SIZE and index < len(targets):
+                continue
             try:
-                await _publish_ephemeral_agent_realtime_event(event)
+                await _publish_presence_batch(batch)
             except Exception as exc:
                 logger.warning(
-                    "presence publish failed subject=%s target=%s err=%s",
-                    subject, target, exc,
+                    "presence batch failed subject=%s size=%d err=%s",
+                    subject, len(batch), type(exc).__name__,
                 )
+            batch = []
     except Exception as exc:
         logger.error(
             "broadcast_status_changed failed subject=%s err=%s",
