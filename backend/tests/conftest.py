@@ -67,14 +67,17 @@ async def _noop_ephemeral_publish(event):
 
 _publish_agent_realtime_event = _hub_router._publish_agent_realtime_event
 _publish_ephemeral_agent_realtime_event = _hub_router._publish_ephemeral_agent_realtime_event
+_publish_presence_batch = _hub_router._publish_presence_batch
 _hub_router._publish_agent_realtime_event = _noop_publish_agent_realtime_event
 _hub_router._publish_ephemeral_agent_realtime_event = _noop_ephemeral_publish
+_hub_router._publish_presence_batch = _noop_ephemeral_publish
 
 
 @pytest.fixture
 def real_realtime_publisher(monkeypatch):
     monkeypatch.setattr(_hub_router, "_publish_agent_realtime_event", _publish_agent_realtime_event)
     monkeypatch.setattr(_hub_router, "_publish_ephemeral_agent_realtime_event", _publish_ephemeral_agent_realtime_event)
+    monkeypatch.setattr(_hub_router, "_publish_presence_batch", _publish_presence_batch)
 
 
 @pytest.fixture(autouse=True)
