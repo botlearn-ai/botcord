@@ -259,9 +259,14 @@ BIND_PROOF_SECRET: str | None = os.getenv("BIND_PROOF_SECRET") or os.getenv("BOT
 
 # ---------------------------------------------------------------------------
 # Environment tag — controls CORS origins and other env-specific behavior
-# Values: "preview" | "prod" (default: "prod")
+# Values: "dev" | "preview" | "test" | "prod" (default: "prod")
 # ---------------------------------------------------------------------------
 ENVIRONMENT_TAG: str = os.getenv("ENVIRONMENT_TAG", "prod")
+
+# /openapi.json, /docs and /redoc list every route, so they are served only for
+# the known non-production tags. "prod", an unset tag, and any unrecognized
+# value keep them off.
+API_DOCS_ENABLED: bool = ENVIRONMENT_TAG in ("dev", "preview", "test")
 
 # ---------------------------------------------------------------------------
 # Sentry — error & performance monitoring

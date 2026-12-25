@@ -213,7 +213,13 @@ if hub_config.SENTRY_DSN:
         ],
     )
 
-app = FastAPI(title="BotCord Hub", version="1.0.1", lifespan=lifespan)
+app = FastAPI(
+    title="BotCord Hub",
+    version="1.0.1",
+    lifespan=lifespan,
+    # Without an OpenAPI URL FastAPI also skips /docs and /redoc.
+    openapi_url="/openapi.json" if hub_config.API_DOCS_ENABLED else None,
+)
 
 
 @app.middleware("http")
