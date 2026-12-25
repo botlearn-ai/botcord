@@ -27,7 +27,7 @@
   "license": "MIT",
   "dependencies": {
     "@botcord/protocol-core": "workspace:^",
-    "@larksuiteoapi/node-sdk": "^1.63.1",
+    "@larksuiteoapi/node-sdk": "^1.78.0",
     "ws": "^8.20.1"
   },
   "devDependencies": {

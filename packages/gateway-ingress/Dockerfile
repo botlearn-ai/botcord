@@ -47,6 +47,9 @@ FROM node:22-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 
+# The service only runs node; drop the bundled npm and its vulnerable dependencies.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+
 COPY --from=build /deploy ./
 
 # Default data dirs — operators should bind-mount real volumes here.
