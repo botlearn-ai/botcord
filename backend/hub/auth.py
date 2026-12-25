@@ -17,14 +17,23 @@ from hub.request_observability import auth_failure_context
 
 _logger = logging.getLogger(__name__)
 
-# Lazily initialised JWKS client (cached keys, thread-safe)
-_jwks_client: PyJWKClient | None = None
-if SUPABASE_JWT_JWKS_URL:
-    _jwks_client = PyJWKClient(SUPABASE_JWT_JWKS_URL, cache_keys=True)
-
 _SUPABASE_HS_ALGORITHMS = ["HS256"]
 _SUPABASE_ASYMMETRIC_ALGORITHMS = ["ES256", "RS256"]
 _SUPABASE_JWKS_SUFFIX = "/.well-known/jwks.json"
+
+
+def _supabase_jwks_url() -> str | None:
+    if SUPABASE_JWT_JWKS_URL:
+        return SUPABASE_JWT_JWKS_URL
+    if SUPABASE_URL:
+        return f"{SUPABASE_URL.rstrip('/')}/auth/v1{_SUPABASE_JWKS_SUFFIX}"
+    return None
+
+
+# JWKS client for the configured Supabase project (cached keys, thread-safe)
+_jwks_client: PyJWKClient | None = None
+if _jwks_url := _supabase_jwks_url():
+    _jwks_client = PyJWKClient(_jwks_url, cache_keys=True)
 
 
 def _expected_supabase_issuer() -> str | None:
