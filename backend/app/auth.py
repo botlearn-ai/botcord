@@ -17,6 +17,7 @@ from urllib.parse import urlencode
 
 import jwt
 from fastapi import Depends, Header, HTTPException
+from jwt.exceptions import PyJWKClientConnectionError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import func as sa_func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -81,12 +82,13 @@ ALLOWED_MANAGEMENT_SCOPES = {
 def _decode_supabase_token(token: str) -> dict:
     """Decode a Supabase JWT and return the full payload dict.
 
-    Raises ``HTTPException(401)`` on any verification failure.
+    Raises ``HTTPException(401)`` on any verification failure, or 503 when the
+    signing keys cannot be fetched.
     """
     # Peek at the header to decide verification strategy.
     try:
         header = jwt.get_unverified_header(token)
-    except jwt.DecodeError:
+    except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Invalid token")
 
     alg = header.get("alg", "HS256")
@@ -117,6 +119,9 @@ def _decode_supabase_token(token: str) -> dict:
             )
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expired")
+    except PyJWKClientConnectionError as exc:
+        _logger.warning("Supabase JWKS fetch failed: %s", exc)
+        raise HTTPException(status_code=503, detail="User auth is temporarily unavailable")
     except (jwt.PyJWTError, ValueError, TypeError) as exc:
         _logger.debug("JWT verification failed: %s", exc)
         raise HTTPException(status_code=401, detail="Invalid token")

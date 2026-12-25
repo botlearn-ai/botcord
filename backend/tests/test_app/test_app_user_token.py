@@ -1,6 +1,8 @@
 """Key source and issuer checks for Supabase user tokens on /api routes."""
 
+import base64
 import json
+import logging
 
 import jwt
 import pytest
@@ -8,6 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import HTTPException
 from jwt import PyJWKClient
 from jwt.algorithms import ECAlgorithm
+from jwt.exceptions import PyJWKClientConnectionError
 
 from app import auth
 from hub import auth as hub_auth
@@ -75,6 +78,25 @@ def test_unconfigured_key_source_is_rejected(project_key, monkeypatch):
     with pytest.raises(HTTPException) as exc:
         auth._decode_supabase_token(_token(project_key, iss=ISSUER))
     assert exc.value.status_code == 401
+
+
+def test_key_fetch_failure_returns_503(project_key, monkeypatch, caplog):
+    def fetch_data(self):
+        raise PyJWKClientConnectionError("connection refused")
+
+    monkeypatch.setattr(PyJWKClient, "fetch_data", fetch_data)
+    token = _token(project_key, iss=ISSUER)
+    with caplog.at_level(logging.WARNING, logger="app.auth"):
+        with pytest.raises(HTTPException) as exc:
+            auth._decode_supabase_token(token)
+    assert exc.value.status_code == 503
+    assert "connection refused" in caplog.text
+    assert token not in caplog.text
+
+
+def test_non_string_kid_header_is_rejected():
+    header = base64.urlsafe_b64encode(b'{"alg":"ES256","kid":1}').rstrip(b"=").decode()
+    _assert_invalid(f"{header}.e30.c2ln")
 
 
 def test_hs256_is_still_accepted(project_key, monkeypatch):
