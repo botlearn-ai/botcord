@@ -5,8 +5,8 @@ tokens.  The strategy:
 
 1. Peek at the token header ``alg``.
 2. If HS256 → verify with ``SUPABASE_JWT_SECRET``.
-3. Otherwise → fetch the signing key from the issuer's JWKS endpoint
-   (cached in-process by ``PyJWKClient``).
+3. Otherwise → verify with the configured Supabase project's JWKS and
+   require ``iss`` to match that project.
 """
 
 import datetime
@@ -16,21 +16,23 @@ from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
 import jwt
-from jwt import PyJWKClient
 from fastapi import Depends, Header, HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import func as sa_func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from hub.auth import assert_current_agent_token, verify_agent_token
+from hub.auth import (
+    _SUPABASE_ASYMMETRIC_ALGORITHMS,
+    _expected_supabase_issuer,
+    _jwks_client,
+    assert_current_agent_token,
+    verify_agent_token,
+)
 from hub.config import FRONTEND_BASE_URL, SUPABASE_JWT_SECRET
 from hub.database import get_db
 from hub.models import Agent, AgentManagementGrant, User, UserRole, Role
 
 _logger = logging.getLogger(__name__)
-
-# JWKS clients keyed by issuer URL — lazily created, long-lived.
-_jwks_clients: dict[str, PyJWKClient] = {}
 
 
 def _utc_now() -> datetime.datetime:
@@ -76,14 +78,6 @@ ALLOWED_MANAGEMENT_SCOPES = {
 }
 
 
-def _get_jwks_client(issuer: str) -> PyJWKClient:
-    """Return a cached ``PyJWKClient`` for the given issuer."""
-    if issuer not in _jwks_clients:
-        jwks_url = f"{issuer.rstrip('/')}/.well-known/jwks.json"
-        _jwks_clients[issuer] = PyJWKClient(jwks_url, cache_keys=True)
-    return _jwks_clients[issuer]
-
-
 def _decode_supabase_token(token: str) -> dict:
     """Decode a Supabase JWT and return the full payload dict.
 
@@ -109,22 +103,21 @@ def _decode_supabase_token(token: str) -> dict:
                 audience="authenticated",
             )
         else:
-            # Asymmetric path — use JWKS from the token's issuer.
-            unverified = jwt.decode(token, options={"verify_signature": False})
-            issuer = unverified.get("iss", "")
-            if not issuer:
-                raise HTTPException(status_code=401, detail="Invalid token: missing issuer")
-            jwks_client = _get_jwks_client(issuer)
-            signing_key = jwks_client.get_signing_key_from_jwt(token)
+            # Asymmetric path — key source and issuer come from configuration.
+            issuer = _expected_supabase_issuer()
+            if not _jwks_client or not issuer:
+                raise HTTPException(status_code=401, detail="User auth is not configured")
+            signing_key = _jwks_client.get_signing_key_from_jwt(token)
             payload = jwt.decode(
                 token,
                 signing_key.key,
-                algorithms=[alg],
+                algorithms=_SUPABASE_ASYMMETRIC_ALGORITHMS,
                 audience="authenticated",
+                issuer=issuer,
             )
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expired")
-    except jwt.InvalidTokenError as exc:
+    except (jwt.PyJWTError, ValueError, TypeError) as exc:
         _logger.debug("JWT verification failed: %s", exc)
         raise HTTPException(status_code=401, detail="Invalid token")
 

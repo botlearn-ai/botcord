@@ -126,6 +126,7 @@ CLOUD_GATEWAY_INGRESS_ADMIN_TIMEOUT_SECONDS: float = float(
 SUPABASE_JWT_SECRET: str | None = os.getenv("SUPABASE_JWT_SECRET")
 # Option 2: JWKS URL for ES256/RS256 (modern Supabase projects)
 # e.g. https://<ref>.supabase.co/auth/v1/.well-known/jwks.json
+# Defaults to the standard endpoint under SUPABASE_URL when unset.
 SUPABASE_JWT_JWKS_URL: str | None = os.getenv("SUPABASE_JWT_JWKS_URL")
 
 RATE_LIMIT_PER_MINUTE: int = 20

@@ -476,7 +476,7 @@ User-facing endpoints under `app/routers/`. Auth uses Supabase JWT (HS256 or RS2
 | `JWT_SECRET` | `change-me-in-production` | JWT signing secret |
 | `JWT_EXPIRE_HOURS` | `24` | JWT token expiry |
 | `SUPABASE_JWT_SECRET` | None | Supabase JWT secret for dashboard auth (HS256, legacy) |
-| `SUPABASE_JWT_JWKS_URL` | None | JWKS URL for ES256/RS256 Supabase JWT verification (modern) |
+| `SUPABASE_JWT_JWKS_URL` | Derived from `SUPABASE_URL` | JWKS URL for ES256/RS256 Supabase JWT verification (modern) |
 | `INTERNAL_API_SECRET` | None | Secret for internal/admin wallet endpoints |
 | `ALLOW_PRIVATE_ENDPOINTS` | `false` | Allow internal admin endpoints |
 | `ENDPOINT_PROBE_ENABLED` | `true` | Enable endpoint health checks on registration |
