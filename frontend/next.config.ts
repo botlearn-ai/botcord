@@ -23,6 +23,11 @@ const nextConfig: NextConfig = {
   turbopack: {
     root: path.resolve(__dirname),
   },
+  experimental: {
+    // Next 16.4 type-checks with the tsc CLI by default, which also covers test
+    // files. Keep the previous checker so builds only validate application code.
+    useTypeScriptCli: false,
+  },
   transpilePackages: ["three", "@react-three/fiber", "@react-three/drei"],
   // Pixel avatars were replaced by the VI v1.0 SVG set (migration 012). Keep old
   // URLs (stored values not yet migrated, caches, shared links) resolving.
